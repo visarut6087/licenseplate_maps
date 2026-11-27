@@ -1,0 +1,9 @@
+services:
+  backend:
+    build:
+      args:
+        PYTORCH_INDEX_URL: https://download.pytorch.org/whl/cu128
+    image: licenseplate-maps-backend:cuda
+    gpus: all
+    environment:
+      MODEL_DEVICE: cuda

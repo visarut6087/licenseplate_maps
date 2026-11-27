@@ -1,7 +1,96 @@
 import http from 'node:http';
-import {readFile} from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-const root=fileURLToPath(new URL('.',import.meta.url));
-const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};
-http.createServer(async(req,res)=>{try{const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);const file=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));const relative=path.relative(root,file);if(relative.startsWith('..')||path.isAbsolute(relative)){res.writeHead(403).end();return;}const data=await readFile(file);res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}).end(data);}catch{res.writeHead(404).end('Not found');}}).listen(5173,'127.0.0.1',()=>console.log('Frontend: http://127.0.0.1:5173'));
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = await realpath(fileURLToPath(new URL('.', import.meta.url)));
+const types = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+]);
+
+function proxyApi(request, response, backendPort) {
+  const headers = { ...request.headers };
+  for (const name of ['connection', 'upgrade', 'proxy-connection', 'forwarded', ...Object.keys(headers)
+    .filter(name => name.startsWith('x-forwarded-'))]) delete headers[name];
+  const upstream = http.request({
+    hostname: '127.0.0.1', port: backendPort, method: request.method, path: request.url, headers,
+  }, (result) => {
+    const resultHeaders = { ...result.headers };
+    for (const name of ['connection', 'transfer-encoding', 'keep-alive']) delete resultHeaders[name];
+    response.writeHead(result.statusCode, resultHeaders);
+    result.on('error', () => response.destroy());
+    result.pipe(response);
+  });
+  upstream.on('error', () => {
+    if (response.headersSent) response.destroy();
+    else if (!response.destroyed) response.writeHead(502).end('Backend unavailable');
+  });
+  request.on('error', () => upstream.destroy());
+  response.on('close', () => upstream.destroy());
+  request.pipe(upstream);
+}
+
+export function createFrontendServer({ backendPort = null } = {}) {
+  return http.createServer(async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      const pathname = decodeURIComponent(request.url.split('?', 1)[0]);
+      if (!pathname.startsWith('/') || /[\\:\x00-\x1f\x7f]/.test(pathname)
+          || pathname.split('/').some((part) => part.startsWith('.') || /[. ]$/.test(part))) {
+        response.writeHead(403).end('Forbidden');
+        return;
+      }
+      if (backendPort && pathname.startsWith('/api/')) {
+        proxyApi(request, response, backendPort);
+        return;
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        response.writeHead(405, { Allow: 'GET, HEAD' }).end();
+        return;
+      }
+      const name = pathname === '/' ? 'index.html' : pathname.slice(1);
+      const type = types.get(path.extname(name));
+      if (type) {
+        const file = await realpath(path.resolve(root, name));
+        const relative = path.relative(root, file);
+        const segments = relative.split(path.sep);
+        if (path.isAbsolute(relative) || segments.some((part) => part.startsWith('.'))) {
+          response.writeHead(403).end('Forbidden');
+          return;
+        }
+        if (types.get(path.extname(file)) === type) {
+          const info = await stat(file);
+          if (info.isFile()) {
+            const sameOrigin = backendPort && path.extname(file) === '.html';
+            let body = request.method === 'HEAD' && !sameOrigin ? undefined : await readFile(file);
+            if (sameOrigin) {
+              body = Buffer.from(body.toString('utf8').replace(/<head\b[^>]*>/i,
+                '$&<meta name="plate-api-origin" content="same-origin">'));
+            }
+            response.writeHead(200, { 'Content-Type': type, 'Content-Length': body?.length ?? info.size })
+              .end(request.method === 'HEAD' ? undefined : body);
+            return;
+          }
+        }
+      }
+    } catch {
+      // Malformed paths and files that are unavailable are handled as missing.
+    }
+    response.writeHead(404).end('Not found');
+  });
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  const container = process.env.LPR_CONTAINER_FRONTEND === 'true';
+  const host = container ? '0.0.0.0' : '127.0.0.1';
+  const port = 5173;
+  const server = createFrontendServer({ backendPort: container ? 8000 : null });
+  server.on('error', (error) => {
+    console.error(`Frontend cannot start at http://${host}:${port}/ (${error.code || 'listen error'}).`);
+    process.exitCode = 1;
+  });
+  server.listen(port, host, () => console.log(`Frontend: http://${host}:${port}/ (Ctrl+C to stop).`));
+}

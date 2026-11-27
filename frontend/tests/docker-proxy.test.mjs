@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import test from 'node:test';
+import { createFrontendServer } from '../server.mjs';
+
+async function listen(server, context) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  return server.address().port;
+}
+
+test('Docker frontend streams same-origin API requests to the loopback backend', async (context) => {
+  const backend = await listen(http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ method: req.method, url: req.url, body: Buffer.concat(chunks).toString(),
+      origin: req.headers.origin, host: req.headers.host, forwarded: req.headers['x-forwarded-for'] }));
+  }), context);
+  const port = await listen(createFrontendServer({ backendPort: backend }), context);
+  const origin = `http://127.0.0.1:${port}`;
+  const page = await fetch(origin + '/video.html');
+  assert.match(await page.text(), /<meta name="plate-api-origin" content="same-origin">/);
+  const head = await fetch(origin + '/video.html', { method: 'HEAD' });
+  assert.equal(head.headers.get('Content-Length'), page.headers.get('Content-Length'));
+
+  const response = await fetch(origin + '/api/videos?test=1', { method: 'POST', body: 'mock binary',
+    headers: { Origin: origin, 'X-Forwarded-For': '192.0.2.1' } });
+  assert.deepEqual(await response.json(), { method: 'POST', url: '/api/videos?test=1', body: 'mock binary',
+    origin, host: `127.0.0.1:${port}` });
+  assert.equal((await fetch(origin + '/.env')).status, 403);
+  assert.equal((await fetch(origin + '/results/all.csv')).status, 404);
+});
+
+test('standalone frontend keeps the existing separate API behavior', async (context) => {
+  const port = await listen(createFrontendServer(), context);
+  const origin = `http://127.0.0.1:${port}`;
+  assert.doesNotMatch(await (await fetch(origin + '/video.html')).text(), /plate-api-origin/);
+  assert.equal((await fetch(origin + '/api/health')).status, 404);
+});

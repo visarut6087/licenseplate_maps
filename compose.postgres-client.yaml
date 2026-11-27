@@ -1,0 +1,11 @@
+services:
+  backend:
+    environment:
+      DB_SSLROOTCERT: /run/licenseplate/postgres-ca.pem
+    volumes:
+      - type: bind
+        source: ${LPR_POSTGRES_CA_FILE:?Set LPR_POSTGRES_CA_FILE to the PostgreSQL CA certificate}
+        target: /run/licenseplate/postgres-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,1 @@
+"""Central vehicle registry integration."""

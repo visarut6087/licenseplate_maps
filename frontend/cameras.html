@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="ทะเบียนกล้อง IP ตำแหน่งบนแผนที่ และสถานะสตรีม">
+  <meta name="theme-color" content="#101b24">
+  <title>จัดการกล้องและแผนที่ · ทะเบียนรถ</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="cameras.css">
+  <script defer src="vendor/leaflet/leaflet.js"></script>
+  <script defer src="sidebar.js"></script><script defer src="cameras.js"></script>
+  <link rel="stylesheet" href="sidebar.css">
+</head>
+<body class="registry">
+  <a class="skip" href="#camera-workspace">ข้ามไปพื้นที่ทำงาน</a>
+  <div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+<header class="sidebar-mobile-bar"></header>
+  <main id="camera-workspace" tabindex="-1">
+    <div class="registry-heading">
+      <div><h1>จัดการกล้องและแผนที่</h1><p>บันทึกตำแหน่งกล้อง IP และตรวจสถานะจากแหล่งภาพที่ผูกไว้</p></div>
+      <button id="add-camera" disabled>+ เพิ่มกล้อง IP</button>
+    </div>
+    <dl class="registry-stats" aria-label="ภาพรวมทะเบียนกล้อง">
+      <div><dt>กล้องที่บันทึก</dt><dd id="count-total">—</dd></div>
+      <div><dt>กำลังสตรีม</dt><dd id="count-running">—</dd></div>
+      <div><dt>เชื่อมต่อขัดข้อง</dt><dd id="count-offline">—</dd></div>
+      <div><dt>ไม่ทราบสถานะ</dt><dd id="count-unknown">—</dd></div>
+      <div><dt>ยังไม่มีหมุด</dt><dd id="count-unpinned">—</dd></div>
+    </dl>
+    <div id="api-feedback" class="notice" role="status">กำลังโหลดทะเบียนกล้อง…</div>
+    <button id="retry" class="secondary" hidden>ลองโหลดอีกครั้ง</button>
+    <div class="registry-workspace">
+      <div class="registry-sidebar">
+        <section class="panel" aria-labelledby="roster-title">
+          <div class="panel-head"><h2 id="roster-title">ทะเบียนกล้อง</h2><div><span class="badge" id="roster-count">—</span><button id="toggle-roster" class="secondary tablet-toggle" aria-expanded="true" aria-controls="roster-body">ย่อรายชื่อ</button></div></div>
+          <div id="roster-body" class="tablet-content">
+          <div id="browse" aria-busy="true">
+            <div class="roster-filters">
+              <label>ค้นหากล้อง<input id="search" type="search" placeholder="ชื่อ รหัส หรือตำแหน่ง"></label>
+              <label>ตัวกรอง<select id="filter"><option value="all">ทั้งหมด</option><option value="running">กำลังสตรีม</option><option value="offline">เชื่อมต่อขัดข้อง</option><option value="unknown">ไม่ทราบสถานะ</option><option value="unpinned">ยังไม่มีหมุด</option></select></label>
+            </div>
+            <ul id="roster" class="camera-roster" aria-label="รายชื่อกล้อง"></ul>
+            <div id="roster-loading" class="roster-loading" aria-hidden="true"><span></span><span></span></div>
+            <div id="roster-empty" class="empty" hidden><p id="empty-message"></p><button id="empty-add" class="secondary">เพิ่มกล้อง IP</button></div>
+          </div>
+          <form id="editor" method="post" autocomplete="off" aria-labelledby="editor-title" hidden>
+            <h3 id="editor-title"></h3>
+            <fieldset id="editor-fields">
+              <label>ชื่อกล้อง <input name="name" required maxlength="80"></label>
+              <fieldset id="camera-login" hidden disabled>
+                <label>URL กล้อง IP <input name="url" required maxlength="2048" placeholder="rtsp://camera-host:554" spellcheck="false"></label>
+                <label>ชื่อผู้ใช้ <input name="username" required maxlength="256" spellcheck="false"></label>
+                <label>รหัสผ่าน <input name="password" type="password" required maxlength="512" autocomplete="new-password"></label>
+              </fieldset>
+              <div id="legacy-source" hidden>
+                <label>แหล่งภาพ IP <select name="source_id" aria-describedby="source-help"></select></label>
+                <p id="source-help" class="field-help">เลือกจากกล้อง IP ที่เชื่อมต่อแล้ว</p>
+              </div>
+              <label>ชื่อตำแหน่งที่ตั้ง <input name="location_label" maxlength="160"></label>
+              <div class="coordinate-fields">
+                <label>ละติจูด <input name="latitude" type="number" min="-90" max="90" step="any" aria-describedby="coordinate-help"></label>
+                <label>ลองจิจูด <input name="longitude" type="number" min="-180" max="180" step="any" aria-describedby="coordinate-help"></label>
+              </div>
+              <p id="coordinate-help" class="field-help">กรอกพิกัดทั้งคู่ หรือเว้นว่างทั้งคู่</p>
+              <div class="form-actions map-edit-actions"><button type="button" id="place-pin" class="secondary">เลือกตำแหน่งบนแผนที่</button><button type="button" id="clear-pin" class="secondary">ล้างหมุด</button></div>
+              <label>คำอธิบาย <textarea name="description" maxlength="500" rows="2"></textarea></label>
+              <label>หมายเหตุ <textarea name="notes" maxlength="2000" rows="2"></textarea></label>
+            </fieldset>
+            <p id="editor-error" class="error" role="alert" hidden></p>
+            <div class="form-actions"><button id="save-camera" type="submit">บันทึก</button><button id="cancel-edit" type="button" class="secondary">ยกเลิก</button></div>
+          </form>
+          </div>
+        </section>
+        <section class="panel" id="details" aria-label="รายละเอียดกล้อง" hidden></section>
+      </div>
+      <section class="panel registry-map" aria-labelledby="map-title">
+        <div class="panel-head">
+          <h2 id="map-title">ตำแหน่งกล้อง</h2>
+          <button id="toggle-map" class="secondary tablet-toggle" aria-expanded="true" aria-controls="map-body">ย่อแผนที่</button>
+        </div>
+        <div id="map-body" class="tablet-content">
+        <form id="place-search" class="place-search" role="search" aria-label="ค้นหาสถานที่บนแผนที่">
+          <label for="place-query">ค้นหาสถานที่บนแผนที่</label>
+          <div class="place-search-controls">
+            <input id="place-query" type="search" required minlength="2" maxlength="160" placeholder="ชื่อสถานที่ เขต หรือจังหวัด" autocomplete="off">
+            <button id="find-place" class="secondary" type="submit">ค้นหา</button>
+          </div>
+          <p id="place-status" class="field-help" role="status" hidden></p>
+          <ul id="place-results" class="place-results" aria-label="ผลค้นหาสถานที่" hidden></ul>
+        </form>
+        <div class="map-controls"><button id="fit" class="secondary" disabled>ดูหมุดทั้งหมด</button><button id="center" class="secondary" disabled>ไปยังหมุดที่เลือก</button></div>
+        <p id="map-message" class="map-message" role="status">กำลังโหลดแผนที่…</p>
+        <div id="camera-map" role="region" aria-label="แผนที่ตำแหน่งกล้อง"></div>
+        <div class="panel-foot"><span id="pin-message" aria-live="polite">ยังไม่มีหมุดกล้อง</span><a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">แจ้งปัญหาแผนที่</a><button id="retry-map" class="secondary" hidden>ลองโหลดแผนที่อีกครั้ง</button></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div></div>
+  <dialog id="confirm-action" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2><p id="confirm-message"></p>
+      <div class="form-actions"><button class="secondary" value="cancel" autofocus>ยกเลิก</button><button class="danger" value="confirm" id="confirm-button"></button></div>
+    </form>
+  </dialog>
+  <div id="toast" class="registry-toast" role="status" hidden></div>
+</body>
+</html>

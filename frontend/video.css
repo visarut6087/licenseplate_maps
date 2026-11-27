@@ -24,3 +24,15 @@
   font: 11px Consolas, monospace;
   text-align: right;
 }
+
+.danger {
+  background: transparent;
+  color: #ffb3ab;
+  border-color: #7c3a38;
+}
+
+.danger:hover {
+  background: #3a1c1b;
+  border-color: #b4544f;
+  color: #ffd9d5;
+}

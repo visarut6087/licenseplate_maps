@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="th" data-type="software">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="ค้นหาเหตุการณ์อ่านทะเบียนและตรวจภาพหลักฐาน">
+  <meta name="theme-color" content="#101b24">
+  <title>Detection Logs · ระบบอ่านป้ายทะเบียนรถ</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="sidebar.css">
+  <link rel="stylesheet" href="detection-logs.css">
+  <link rel="stylesheet" href="vehicle-owner.css">
+  <script defer src="sidebar.js"></script>
+  <script defer src="vehicle-owner.js"></script>
+  <script defer src="detection-logs.js"></script>
+</head>
+<body>
+<a class="skip" href="#workspace">ข้ามไปพื้นที่ทำงาน</a>
+<div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+  <header class="sidebar-mobile-bar"></header>
+  <main id="workspace" class="detection-page" tabindex="-1">
+    <div class="detection-heading">
+      <div><h1>Detection Logs</h1><p>ค้นหาเหตุการณ์อ่านทะเบียนและตรวจภาพหลักฐาน · เวลา Asia/Bangkok (UTC+7)</p></div>
+      <div class="detection-actions"><button type="button" class="secondary" data-export="csv" disabled>ดาวน์โหลด CSV</button><button type="button" class="secondary" data-export="xlsx" disabled>ดาวน์โหลด XLSX</button></div>
+    </div>
+
+    <dl class="detection-summary" aria-label="สรุปผลตามตัวกรอง">
+      <div><dt>เหตุการณ์ตามตัวกรอง</dt><dd id="total-events">—</dd><small id="unevaluated"></small></div>
+      <div><dt>VALID</dt><dd id="count-valid">—</dd></div>
+      <div><dt>INVALID</dt><dd id="count-invalid">—</dd></div>
+      <div><dt>REVIEW</dt><dd id="count-review">—</dd></div>
+    </dl>
+
+    <form id="log-filters" class="panel detection-filters" role="search" aria-label="ค้นหาเหตุการณ์">
+      <label>แสดงผล <select name="scope"><option value="passed">ผ่านเกณฑ์</option><option value="review">รอตรวจสอบ</option><option value="all">ทั้งหมด</option></select></label>
+      <label>ค้นหา <input type="search" name="q" maxlength="160" placeholder="ทะเบียน จังหวัด หรือชื่อแหล่งภาพ"></label>
+      <label>กล้อง / แหล่งภาพ <select name="source_id"><option value="">ทั้งหมด</option></select></label>
+      <label>ประเภทรถ <select name="vehicle_type"><option value="">ทั้งหมด</option></select></label>
+      <label>สถานะ <select name="status"><option value="">ทั้งหมด</option><option>VALID</option><option>INVALID</option><option>REVIEW</option><option value="NOT_EVALUATED">Not Evaluated</option></select></label>
+      <label>ตั้งแต่วันที่ <input type="date" name="date_from"></label>
+      <label>ถึงวันที่ <input type="date" name="date_to"></label>
+      <div class="detection-actions"><button type="submit">ค้นหา</button><button type="reset" class="secondary">ล้างตัวกรอง</button></div>
+    </form>
+    <p id="logs-notice" class="notice" role="status" hidden></p>
+    <div class="detection-content">
+      <section class="panel" aria-labelledby="events-heading">
+        <div class="panel-head"><h2 id="events-heading">Main Detection Logs</h2><div class="detection-actions"><button type="button" id="new-events" hidden>ดูเหตุการณ์ใหม่</button><button type="button" class="secondary" id="reload-logs">โหลดใหม่</button></div></div>
+        <div class="log-scroll" role="region" aria-label="ตารางเหตุการณ์" tabindex="0">
+          <table class="detection-table">
+            <thead><tr><th scope="col">ลำดับ / ID</th><th scope="col">เวลา</th><th scope="col">ทะเบียน / จังหวัด</th><th scope="col">ประเภทรถ / Classifier</th><th scope="col">แหล่งภาพ</th><th scope="col">สถานะ</th><th scope="col">ความมั่นใจ OCR</th><th scope="col">ภาพป้าย</th><th scope="col">สถานะทะเบียนกลาง</th><th colspan="2">ผู้ลงทะเบียน / หน่วยงาน</th><th scope="col">ยี่ห้อ</th><th scope="col">รุ่น</th><th scope="col">สีรถ</th></tr></thead>
+            <tbody id="log-rows"></tbody>
+          </table>
+        </div>
+        <p id="log-state" class="empty" role="status">กำลังโหลดเหตุการณ์…</p>
+        <div class="detection-pagination">
+          <span id="page-info" aria-live="polite"></span>
+          <div class="detection-actions"><button type="button" class="secondary" id="prev-page" disabled>ก่อนหน้า</button><button type="button" class="secondary" id="next-page" disabled>ถัดไป</button></div>
+        </div>
+      </section>
+      <section id="evidence-panel" class="panel" aria-labelledby="evidence-heading">
+        <div class="panel-head"><h2 id="evidence-heading">หลักฐานเหตุการณ์</h2></div>
+        <p id="evidence-state" class="empty" role="status">เลือกเหตุการณ์ในตารางเพื่อดูหลักฐาน</p>
+        <div id="evidence-content" hidden>
+          <div id="event-images" class="detection-images"></div>
+          <dl id="event-fields" class="detection-fields"></dl>
+          <section id="event-owner" class="event-owner owner-values" aria-label="ข้อมูลทะเบียนกลาง" hidden></section>
+          <details class="ocr-text"><summary>ข้อความ OCR ต้นฉบับ</summary><pre id="event-ocr"></pre></details>
+        </div>
+      </section>
+    </div>
+    <details class="panel orphan-report">
+      <summary>ตรวจความสอดคล้องของข้อมูลและภาพหลักฐาน</summary>
+      <button type="button" class="secondary" id="audit-history">ตรวจสอบข้อมูล</button>
+      <p id="audit-state" role="status"></p><ul id="audit-issues"></ul>
+      <div id="csv-summary" hidden>
+        <h2>ตัวอย่างรายการจาก all.csv</h2>
+        <div class="log-scroll"><table><thead><tr id="csv-summary-head"></tr></thead><tbody id="csv-summary-rows"></tbody></table></div>
+      </div>
+    </details>
+    <details class="panel orphan-report">
+      <summary>ตรวจหลักฐานที่ไม่มีรายการใน SQLite</summary>
+      <button type="button" class="secondary" id="scan-orphans">ตรวจสอบไฟล์</button>
+      <p id="orphan-state" role="status"></p><ul id="orphan-list"></ul>
+    </details>
+  </main>
+</div></div>
+<dialog id="image-dialog" aria-labelledby="image-title">
+  <div class="panel-head"><h2 id="image-title"></h2><form method="dialog"><button class="secondary">ปิด</button></form></div>
+  <img id="zoom-image" alt="">
+</dialog>
+</body>
+</html>

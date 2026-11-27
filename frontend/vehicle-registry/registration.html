@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="th" data-type="software">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ลงทะเบียนรถบุคคลภายนอกและตรวจสอบสิทธิ์เข้าพื้นที่ชั่วคราว">
+  <title>Vehicle Registration · ระบบอ่านป้ายทะเบียนรถ</title>
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../sidebar.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="../sidebar.js"></script>
+  <script type="module" src="temporary.js"></script>
+</head>
+<body>
+<a class="skip" href="#workspace">ข้ามไปพื้นที่ทำงาน</a>
+<div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+<header class="sidebar-mobile-bar"></header>
+<main id="workspace" class="vehicle-registry" tabindex="-1">
+  <div class="registry-heading"><h1>Vehicle Registration</h1></div>
+  <section id="temporary-panel" class="panel" aria-labelledby="temporary-title">
+    <div class="panel-head"><h2 id="temporary-title">ลงทะเบียนรถผู้มาติดต่อ</h2></div>
+    <p id="temporary-message" class="notice" role="status"></p>
+    <dl id="temporary-summary" class="panel-foot" aria-label="สรุปการลงทะเบียน"></dl>
+    <form id="temporary-filters" class="panel-foot" method="post">
+      <label>ค้นหา <input name="q" type="search" maxlength="160"></label>
+      <label>พื้นที่ <select name="area_id" id="temporary-area-filter"><option value="">ทั้งหมด</option></select></label>
+      <label>สถานะ <select name="status"><option value="">ทั้งหมด</option><option value="PENDING_APPROVAL">รออนุมัติ</option><option value="ACTIVE">ใช้งานได้</option><option value="EXPIRED">หมดอายุ</option><option value="REJECTED">ไม่อนุมัติ</option><option value="REVOKED">ยกเลิก</option></select></label>
+      <button type="submit">ค้นหา</button>
+    </form>
+    <details id="temporary-create-panel" hidden>
+      <summary>ลงทะเบียนใหม่</summary>
+      <form id="temporary-create" method="post" autocomplete="off">
+        <fieldset>
+          <label>ชื่อ-นามสกุล <input name="owner_name" maxlength="160" required></label>
+          <label>ทะเบียน <input name="plate_number" maxlength="30" required></label>
+          <label>จังหวัด <select name="province" required></select></label>
+          <label>ประเภทรถ <select name="vehicle_type"><option value="Car">รถยนต์</option><option value="Motorcycle">รถจักรยานยนต์</option></select></label>
+          <label>ยี่ห้อ <input name="vehicle_brand" maxlength="160" required></label>
+          <label>รุ่น <input name="vehicle_model" maxlength="160"></label>
+          <label>สี <input name="vehicle_color" maxlength="160" required></label>
+          <label>บริษัทหรือหน่วยงาน <input name="unit_name" maxlength="160" required></label>
+          <label>พื้นที่ <select name="area_id" required></select></label>
+          <label>วัตถุประสงค์ <input name="visit_purpose" maxlength="160" required></label>
+          <label>ผู้ที่มาติดต่อ <input name="contact_person" maxlength="160" required></label>
+          <label>หมายเหตุ <textarea name="note" maxlength="500"></textarea></label>
+          <button type="submit">ส่งคำขอ</button>
+        </fieldset>
+      </form>
+    </details>
+    <div class="registry-scroll">
+      <table><thead><tr><th>เลขลงทะเบียน</th><th>ทะเบียน</th><th>จังหวัด</th><th>ชื่อผู้ลงทะเบียน</th><th>พื้นที่</th><th>เริ่ม</th><th>หมดอายุ</th><th>เวลาคงเหลือ</th><th>สถานะ</th><th>จัดการ</th></tr></thead>
+        <tbody id="temporary-rows"></tbody></table>
+    </div>
+    <div class="panel-foot"><button type="button" class="secondary" id="temporary-prev" disabled>ก่อนหน้า</button><button type="button" class="secondary" id="temporary-next" disabled>ถัดไป</button></div>
+  </section>
+</main>
+</div></div>
+</body>
+</html>

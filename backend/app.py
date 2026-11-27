@@ -1,33 +1,111 @@
 import asyncio
+import json
+import re
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, FileResponse
+from fastapi.responses import Response, JSONResponse
 from pydantic import BaseModel, Field
 
-from .config import RESULTS, UPLOADS, MAX_UPLOAD
+from .config import CAMERA_CONFIGS, UPLOADS, MAX_UPLOAD, deployment_env
+from .camera_registry import Registry, router as camera_registry_router
+from .analytics import router as analytics_router
+from .detection_logs import evidence_response, find_event, public_event, router as detection_logs_router
+from .history_csv import DAY, EVENT_ID, csv_without_registry
+from .image_storage import ImageUploadWorker, UploadSettings, evidence_path
 from .pipeline import Pipeline
+from .postgres_runtime import PostgresStorage
+from .preview import latest_jpeg
 from .sources import Manager
 from .storage import Storage
+from .storage_api import MinioStorageAdapter, StorageAPIError
+from .vehicle_registry.router import router as vehicle_registry_router
 
 
 @asynccontextmanager
 async def lifespan(app):
+    env = deployment_env()
+    engine = env.get('DB_ENGINE', 'sqlite')
+    if engine not in ('sqlite', 'postgresql'):
+        raise RuntimeError('Unsupported DB_ENGINE.')
+    try:
+        settings = UploadSettings.from_env(env)
+    except ValueError:
+        settings = None
+        app.state.image_storage_status = 'INVALID_CONFIGURATION'
+    else:
+        app.state.image_storage_status = 'NOT_CONFIGURED'
     UPLOADS.mkdir(parents=True, exist_ok=True)
     app.state.pipeline = Pipeline()
-    app.state.storage = Storage()
+    app.state.storage = PostgresStorage(env) if engine == 'postgresql' else Storage()
     app.state.manager = Manager(app.state.pipeline, app.state.storage)
-    yield
-    app.state.manager.close()
+    adapter = getattr(app.state, 'image_adapter', None)
+    owned_adapter = False
+    worker = None
+    try:
+        if settings and (env.get('LOG_IMAGE_UPLOADS_ENABLED') or '').lower() == 'true':
+            if adapter is None:
+                try:
+                    adapter = MinioStorageAdapter(env, settings)
+                except StorageAPIError:
+                    app.state.image_storage_status = 'NOT_CONFIGURED'
+                else:
+                    owned_adapter = True
+            if adapter is not None:
+                worker = ImageUploadWorker(app.state.storage.image_queue, adapter, settings, only_eligible=owned_adapter)
+                app.state.storage.image_worker = worker
+                worker.thread.start()
+                app.state.image_storage_status = 'CONFIGURED'
+        app.state.camera_registry = Registry(app.state.storage.root / 'cameras.sqlite3', app.state.manager, CAMERA_CONFIGS)
+        yield
+    finally:
+        app.state.manager.close()
+        if worker:
+            worker.stop.set()
+            await asyncio.to_thread(worker.thread.join)
+        if owned_adapter:
+            adapter.close()
+        if engine == 'postgresql':
+            await asyncio.to_thread(app.state.storage.close)
 
 
 app = FastAPI(title='License Plate API', version='1.0.0', lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=['http://localhost:5173', 'http://127.0.0.1:5173'],
-                   allow_methods=['GET', 'POST', 'DELETE'], allow_headers=['Content-Type'])
+LOCAL_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173']
+LOCAL_HOST = re.compile(r'(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?', re.I)
+app.add_middleware(CORSMiddleware, allow_origins=LOCAL_ORIGINS,
+                   allow_methods=['GET', 'POST', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'Authorization'],
+                   expose_headers=['X-Frame-Sequence', 'X-Frame-Timestamp', 'X-Preview-Overlay'])
+app.include_router(camera_registry_router)
+app.include_router(detection_logs_router)
+app.include_router(analytics_router)
+app.include_router(vehicle_registry_router)
+
+
+@app.middleware('http')
+async def local_access(request: Request, call_next):
+    # The application is operated by the logged-in user on this computer.
+    try:
+        loopback = request.client is not None and ip_address(request.client.host).is_loopback
+    except ValueError:
+        loopback = False
+    host = request.headers.get('host', '')
+    origin = request.headers.get('origin')
+    referer = request.headers.get('referer', '')
+    untrusted_embed = (request.headers.get('sec-fetch-site') == 'cross-site' and not origin
+                       and not any(referer.startswith(allowed + '/') for allowed in LOCAL_ORIGINS))
+    if (not loopback or not LOCAL_HOST.fullmatch(host)
+            or (origin and origin not in LOCAL_ORIGINS and origin != f'{request.url.scheme}://{host}')
+            or untrusted_embed):
+        return JSONResponse({'detail': 'local_access_only'}, status_code=403, headers={'Cache-Control': 'no-store'})
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 class CameraRequest(BaseModel):
@@ -48,7 +126,21 @@ def get_source(source_id):
 
 @app.get('/api/health')
 def health():
-    return dict(status='ok', models=app.state.pipeline.status())
+    lookup = getattr(app.state, 'vehicle_event_lookup', None)
+    worker = app.state.storage.image_worker
+    queue = app.state.storage.image_queue.counts()
+    postgres = app.state.storage.backend_name == 'postgresql'
+    online = not postgres or app.state.storage.ready()
+    return dict(status='ok' if online else 'degraded', models=app.state.pipeline.status(),
+                postgresql=('READY' if online else 'UNAVAILABLE') if postgres else 'NOT_ENABLED',
+                postgresql_schema='VERIFIED' if postgres else 'NOT_VERIFIED',
+                pending_database_sync=app.state.storage.pending_sync() if postgres else 0,
+                registry_worker='RUNNING' if lookup and lookup.thread.is_alive() and lookup.service else 'NOT_CONFIGURED',
+                pending_events=app.state.storage.pending_event_count() if lookup else 0,
+                image_storage=app.state.image_storage_status,
+                image_worker='RUNNING' if worker and worker.thread.is_alive() else 'STOPPED',
+                upload_reconciliation_required=app.state.storage.image_queue.reconciliation_count(),
+                upload_queue={key: queue.get(key, 0) for key in ('PENDING', 'UPLOADING', 'COMPLETED', 'FAILED')})
 
 
 @app.post('/api/models/load')
@@ -101,9 +193,15 @@ async def videos(file: UploadFile = File(...)):
 @app.delete('/api/sources/{source_id}')
 def stop_source(source_id: str):
     source = get_source(source_id)
-    source.stop.set()
-    source.status = 'stopped'
+    app.state.manager.stop_source(source)
     return source.public()
+
+
+@app.delete('/api/sources/{source_id}/remove')
+def remove_source(source_id: str):
+    if not app.state.manager.remove(source_id):
+        raise HTTPException(404, 'ไม่พบแหล่งภาพ')
+    return dict(id=source_id, removed=True)
 
 
 @app.post('/api/sources/{source_id}/seek')
@@ -124,9 +222,32 @@ async def frame(source_id: str):
     return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
 
+@app.get('/api/sources/{source_id}/preview')
+def preview(source_id: str, profile: Literal['low', 'medium', 'high'] = 'medium',
+            after: int = Query(0, ge=0), view: Literal['live', 'tracking'] = 'live',
+            overlay: Literal['off', 'smooth', 'detection'] | None = None):
+    source = get_source(source_id)
+    if source.kind != 'camera':
+        raise HTTPException(404, 'Camera preview is unavailable for this source.')
+    result = latest_jpeg(source, profile, after, view, overlay)
+    headers = {'Cache-Control': 'no-store'}
+    if not result:
+        return Response(status_code=204 if result == () else 503, headers=headers)
+    sequence, stamp, data, *metadata = result
+    headers.update({'X-Frame-Sequence': str(sequence), 'X-Frame-Timestamp': str(stamp)})
+    if metadata:
+        headers['X-Preview-Overlay'] = json.dumps(metadata[0], separators=(',', ':'))
+    return Response(data, media_type='image/jpeg', headers=headers)
+
+
 @app.get('/api/events')
 def events(source_id: str | None = None, limit: int = Query(100, ge=1, le=500)):
-    return app.state.storage.list(source_id, limit)
+    records = app.state.storage.list(source_id, limit, include_pending=True)
+    for event in records:
+        registry = event.pop('registry', None)
+        if isinstance(registry, dict):
+            event['registration_reason'] = registry.get('reason')
+    return [public_event(event) for event in records]
 
 
 @app.get('/api/export.csv')
@@ -135,9 +256,30 @@ def export(day: str | None = Query(None, pattern=r'^\d{4}-\d{2}-\d{2}$')):
                     headers={'Content-Disposition': 'attachment; filename="plates.csv"'})
 
 
+@app.get('/api/export.xlsx')
+def export_xlsx(day: str | None = Query(None, pattern=r'^\d{4}-\d{2}-\d{2}$')):
+    return Response(app.state.storage.xlsx_bytes(day),
+                    media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': 'attachment; filename="plates.xlsx"', 'Cache-Control': 'no-store'})
+
+
 @app.get('/api/results/{file_path:path}')
 def result_file(file_path: str):
-    target = (RESULTS / file_path).resolve()
-    if not target.is_relative_to(RESULTS) or target.suffix not in ('.jpg', '.json', '.csv') or not target.is_file():
-        raise HTTPException(404, 'ไม่พบไฟล์')
-    return FileResponse(target)
+    storage = app.state.storage
+    if file_path == 'all.csv' or (file_path.endswith('.csv') and DAY.fullmatch(file_path[:-4])):
+        target = evidence_path(storage.root, file_path, '.csv')
+        if target:
+            return Response(csv_without_registry(target.read_bytes()), media_type='text/csv; charset=utf-8')
+    parts = file_path.split('/')
+    if len(parts) == 3 and DAY.fullmatch(parts[0]) and EVENT_ID.fullmatch(parts[1]):
+        _, event_id, name = parts
+        if name in ('full.jpg', 'crop.jpg'):
+            kind = name[:-4]
+            relative = find_event(storage, event_id, kind + '_image').get(kind + '_image')
+            if relative == file_path:
+                return evidence_response(storage, event_id, kind, relative)
+        elif name == 'ocr.json':
+            event = find_event(storage, event_id)
+            if event.get('json_file') == file_path and event.get('registration_status') != 'PENDING':
+                return JSONResponse(public_event(event))
+    raise HTTPException(404, 'ไม่พบไฟล์')

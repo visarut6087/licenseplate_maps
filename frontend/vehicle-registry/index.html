@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="th" data-type="software">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ค้นข้อมูลทะเบียนรถจากระบบทะเบียนกลาง">
+  <title>Vehicle Lookup · ระบบอ่านป้ายทะเบียนรถ</title>
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="../sidebar.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="../sidebar.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#workspace">ข้ามไปพื้นที่ทำงาน</a>
+<div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+<header class="sidebar-mobile-bar"></header>
+<main id="workspace" class="vehicle-registry" tabindex="-1">
+  <div class="registry-heading">
+    <div><h1>Vehicle Lookup</h1><p id="registry-search-source">ค้นทะเบียนจาก Central API</p></div>
+  </div>
+  <section class="panel">
+    <form id="registry-search" autocomplete="off" role="search" aria-label="ค้นหาทะเบียนรถ">
+      <label>ค้นหาด้วย <select id="search-type"><option value="name">ชื่อ-สกุล</option><option value="plate" selected>หมายเลขทะเบียน</option><option value="unit">สังกัด / หน่วยงาน</option><option value="camera">กล้อง</option></select></label>
+      <label id="query-label"><span id="query-caption">หมายเลขทะเบียน</span><input id="plate-query" required maxlength="160" type="search" placeholder="เช่น กข 1234"></label>
+      <label id="camera-label" hidden>กล้อง <select id="camera-query" disabled><option value="">เลือกกล้อง</option></select></label>
+      <button type="submit" id="search-button">ค้นหา</button>
+    </form>
+  </section>
+  <p id="registry-message" class="notice" role="status" hidden></p>
+  <div class="registry-layout">
+    <section class="panel" aria-labelledby="registry-results-title">
+      <div class="panel-head"><h2 id="registry-results-title">ผลการค้นหา</h2><span class="badge" id="result-count" hidden></span></div>
+      <div id="results-scroll" class="registry-scroll" hidden>
+        <table><thead><tr><th scope="col">ทะเบียน</th><th scope="col">จังหวัด</th><th scope="col">ชื่อ-สกุล</th><th scope="col">สังกัด / หน่วยงาน</th><th scope="col">สถานะทะเบียน</th><th scope="col">จำนวนครั้งที่ตรวจพบ</th><th scope="col">ดูรายละเอียด</th></tr></thead>
+          <tbody id="registry-results"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="results-state">กรอกหมายเลขทะเบียนเพื่อเริ่มค้นหา</p>
+      <div id="registry-pages" class="panel-foot" hidden>
+        <button type="button" class="secondary" id="prev-page">ก่อนหน้า</button>
+        <button type="button" class="secondary" id="next-page">ถัดไป</button>
+      </div>
+    </section>
+    <section class="panel" id="registry-detail" aria-labelledby="registry-detail-title">
+      <div class="panel-head"><h2 id="registry-detail-title">รายละเอียดทะเบียน</h2></div>
+      <p class="empty" id="detail-state" role="status">เลือกทะเบียนในผลการค้นหา</p>
+      <dl id="detail-fields" hidden></dl>
+      <div id="registry-documents" class="panel-foot" hidden></div>
+      <p id="document-state" class="empty" role="status" hidden></p>
+      <img id="vehicle-image" alt="ภาพรถจากระบบทะเบียนกลาง" hidden>
+      <section id="registry-history" hidden aria-labelledby="registry-history-title">
+        <div class="panel-head"><h3 id="registry-history-title">ประวัติการตรวจพบ</h3></div>
+        <p id="history-state" class="empty" role="status" hidden></p>
+        <div id="history-rows"></div>
+        <div class="panel-foot" id="history-pages" hidden>
+          <button type="button" class="secondary" id="history-prev">ก่อนหน้า</button>
+          <button type="button" class="secondary" id="history-next">ถัดไป</button>
+        </div>
+      </section>
+    </section>
+  </div>
+</main>
+<dialog id="evidence-zoom">
+  <form method="dialog"><button class="secondary" aria-label="ปิดภาพ" type="submit">ปิด</button></form>
+  <img id="evidence-zoom-image" alt="ภาพหลักฐานแบบเต็มขนาด">
+</dialog>
+</div></div>
+</body>
+</html>

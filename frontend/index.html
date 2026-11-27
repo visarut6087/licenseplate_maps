@@ -6,31 +6,80 @@
   <meta name="description" content="ดูกล้อง IP และทดสอบวิดีโอ พร้อมภาพหลักฐานและประวัติทะเบียนรถ">
   <meta name="page-type" content="software"><meta name="site-kind" content="software">
   <meta name="theme-color" content="#101b24">
-  <link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="filters.css"><script defer src="app.js"></script>
+  <link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="filters.css"><link rel="stylesheet" href="video.css?nocache=1"><script defer src="sidebar.js"></script>
+  <link rel="stylesheet" href="sidebar.css">
+  <link rel="stylesheet" href="live-grid.css">
+  <link rel="stylesheet" href="vehicle-owner.css">
+  <script defer src="vehicle-owner.js"></script>
+  <script defer src="live-grid.js"></script>
+  <script defer src="app.js"></script>
 </head>
 <body>
 <a class="skip" href="#workspace">ข้ามไปพื้นที่ทำงาน</a>
-<header><div class="brand"><span class="mark" aria-hidden="true">▣</span><div><strong>ทะเบียนรถ</strong><small>ระบบตรวจจับและอ่านป้ายทะเบียน</small></div></div><div class="connection"><i id="connection-dot"></i><span id="connection">กำลังเชื่อมต่อ API</span></div></header>
-<main id="workspace">
-  <div class="toolbar"><div><p class="eyebrow">LICENSE PLATE MONITOR</p><h1 id="page-title">กล้อง IP แบบเรียลไทม์</h1></div><nav aria-label="โหมดการทำงาน"><a id="camera-tab" href="index.html">กล้อง IP</a><a id="video-tab" href="video.html">ทดสอบ MP4</a></nav></div>
+<div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+<header class="sidebar-mobile-bar"></header>
+<main id="workspace" tabindex="-1">
+  <div class="toolbar"><div><p class="eyebrow">LICENSE PLATE MONITOR</p><h1 id="page-title">กล้อง IP แบบเรียลไทม์</h1></div></div>
   <div id="notice" class="notice" role="status" hidden></div>
-  <div class="workspace">
+  <div class="live-workspace">
     <section class="panel sources-panel" aria-labelledby="source-heading">
-      <div class="panel-head"><div><span class="section-number">01</span><h2 id="source-heading">ภาพจากกล้อง</h2><span id="source-count" class="badge">0 แหล่งภาพ</span></div><button id="add-source">เพิ่มกล้อง</button></div>
-      <form id="camera-form" hidden><label>ชื่อกล้อง<input id="camera-name" required maxlength="80" placeholder="กล้องทางเข้า"></label><label>URL กล้อง IP<input id="camera-url" required placeholder="rtsp://user:password@192.168.1.10:554/stream" type="text"></label><div class="form-actions"><button type="submit">เชื่อมต่อกล้อง</button><button type="button" class="secondary" id="cancel-camera">ยกเลิก</button></div><p id="camera-error" class="error" role="alert"></p></form>
-      <input type="file" id="video-file" accept="video/mp4,.mp4" hidden>
+      <div class="panel-head"><div><h2 id="source-heading">ภาพจากกล้อง</h2><span id="source-count" class="badge">0 แหล่งภาพ</span></div></div>
+      <div class="live-toolbar">
+        <div class="live-layout" role="group" aria-label="เลย์เอาต์กล้อง">
+          <button class="secondary" type="button" data-layout="1" aria-label="1 กล้อง">1 × 1</button>
+          <button class="secondary" type="button" data-layout="4" aria-label="4 กล้อง">2 × 2</button>
+          <button class="secondary" type="button" data-layout="9" aria-label="9 กล้อง">3 × 3</button>
+          <button class="secondary" type="button" data-layout="16" aria-label="16 กล้อง">4 × 4</button>
+        </div>
+        <div class="live-settings">
+          <label>คุณภาพ <select id="preview-quality"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+          <label>Tracking Overlay <select id="preview-overlay"><option value="smooth">Smooth Tracking</option><option value="detection">Detection Only</option><option value="off">Off</option></select></label>
+          <label>เฟรมเป้าหมาย <select id="preview-rate"><option value="auto">Auto</option><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30">30 FPS</option></select></label>
+          <details class="live-advanced"><summary>การรับภาพ</summary><div>
+            <label>คำขอพร้อมกัน <select id="preview-concurrency"><option value="2">2</option><option value="4">4</option><option value="6">6</option></select></label>
+            <label>หมดเวลาหลัง <select id="preview-timeout"><option value="1200">1.2 วินาที</option><option value="2200">2.2 วินาที</option><option value="4000">4 วินาที</option></select></label>
+          </div></details>
+        </div>
+      </div>
       <div id="source-list" class="source-list"></div>
-      <div id="empty-sources" class="empty sources-empty"><span class="empty-icon" aria-hidden="true">▣</span><h3 id="empty-title">ยังไม่มีกล้องเชื่อมต่อ</h3><p id="empty-description">เพิ่มกล้อง IP เพื่อดูภาพสดและเริ่มอ่านทะเบียน</p><span class="format" id="source-format">RTSP / HTTP</span></div>
-      <div class="panel-foot"><span id="source-summary">รอแหล่งภาพ</span><span>อัปเดตภาพผ่าน REST API</span></div>
+      <section id="saved-cameras" class="source-list" aria-labelledby="saved-camera-title" hidden>
+        <h3 id="saved-camera-title">กล้อง IP ที่บันทึกไว้</h3>
+        <div id="saved-camera-list"></div>
+      </section>
+      <div class="panel-foot"><span id="source-summary">รอแหล่งภาพ</span><a href="cameras.html">จัดการกล้องและตำแหน่ง</a></div>
     </section>
     <div class="right-column">
       <section class="panel evidence" aria-labelledby="evidence-heading"><div class="panel-head"><div><span class="section-number">02</span><h2 id="evidence-heading">ภาพที่ตรวจพบ</h2></div><span id="event-id" class="muted">ยังไม่มีรายการ</span></div>
         <div class="evidence-grid"><div><div class="image-label">ภาพเต็ม</div><div class="image-stage full-stage"><img id="full-image" alt="ภาพเต็มจากเหตุการณ์ที่เลือก" hidden><span id="full-empty">รอภาพที่ตรวจพบทะเบียน</span></div></div><div><div class="image-label">ป้ายทะเบียนจากภาพเดียวกัน</div><div class="image-stage crop-stage"><img id="crop-image" alt="ป้ายทะเบียนที่ตัดจากภาพเต็มเดียวกัน" hidden><span id="crop-empty">รอภาพป้ายทะเบียน</span></div></div></div>
         <div id="event-detail" class="event-detail"><span class="muted">เลือกทะเบียนในรายการเพื่อดูภาพคู่กัน</span></div>
       </section>
-      <section class="panel logs" aria-labelledby="log-heading"><div class="panel-head"><div><span class="section-number">03</span><h2 id="log-heading">ทะเบียนล่าสุด</h2><span id="log-count" class="badge">0 รายการ</span></div><div><button id="clear-events" class="secondary" type="button">ล้างรายการ</button><a id="export-link" class="button secondary" download href="http://127.0.0.1:8000/api/export.csv">ดาวน์โหลด CSV</a></div></div><div class="log-filters"><label class="filter search-filter">ค้นหา<input id="event-search" type="search" placeholder="ทะเบียน จังหวัด ประเภทรถ หรือแหล่งภาพ" autocomplete="off"></label><label class="filter">แสดงแหล่งภาพ<select id="source-filter"><option value="">ทั้งหมด</option></select></label></div><div class="table-wrap"><table><thead><tr><th>ลำดับ / เวลา</th><th>ทะเบียน / จังหวัด</th><th>ประเภทรถ</th><th>แหล่งภาพ</th></tr></thead><tbody id="log-body"></tbody></table><div id="empty-logs" class="empty"><p>ยังไม่มีทะเบียนที่อ่านได้</p><small>รายการใหม่จะแสดงที่นี่อัตโนมัติ</small></div></div></section>
+      <section class="panel logs" aria-labelledby="log-heading"><div class="panel-head"><div><span class="section-number">03</span><h2 id="log-heading">ทะเบียนล่าสุด</h2><span id="log-count" class="badge">0 รายการ</span></div><div class="export-actions"><button id="clear-events" class="secondary" type="button">ล้างรายการ</button><a id="export-link" class="button secondary" download href="http://127.0.0.1:8000/api/export.csv">ดาวน์โหลด CSV</a><a id="export-xlsx-link" class="button secondary" download href="http://127.0.0.1:8000/api/export.xlsx">ดาวน์โหลด XLSX</a></div></div><div class="log-filters"><label class="filter search-filter">ค้นหา<input id="event-search" type="search" placeholder="ทะเบียน จังหวัด ประเภทรถ หรือแหล่งภาพ" autocomplete="off"></label><label class="filter">แสดงแหล่งภาพ<select id="source-filter"><option value="">ทั้งหมด</option></select></label></div><div class="table-wrap"><table><thead><tr><th scope="col">ลำดับ / เวลา</th><th scope="col">ทะเบียน / จังหวัด / ประเภทรถ</th><th scope="col">ชื่อ-สกุล / หน่วยงาน</th><th scope="col">แหล่งภาพ</th></tr></thead><tbody id="log-body"></tbody></table><div id="empty-logs" class="empty"><p>ยังไม่มีทะเบียนที่อ่านได้</p><small>รายการใหม่จะแสดงที่นี่อัตโนมัติ</small></div></div></section>
     </div>
   </div>
   <footer><span>บันทึกหลักฐานแยกตามวันที่ · เวลา Asia/Bangkok</span><button id="load-models" class="text-button">โหลด / ตรวจสอบโมเดล</button><span id="model-status">โมเดลยังไม่ถูกโหลด</span></footer>
 </main>
+</div></div>
+<template id="live-tile">
+  <article class="live-tile">
+    <div class="live-tile-head"><div><strong class="live-name"></strong><span class="live-status"></span></div><button type="button" class="secondary live-full" hidden>เต็มจอ</button></div>
+    <div class="live-stage">
+      <canvas hidden role="img"></canvas>
+      <canvas class="live-overlay" hidden aria-hidden="true"></canvas>
+      <p class="live-wait"></p>
+      <button type="button" class="secondary live-evidence" hidden aria-label="เปิดหลักฐานที่มีกรอบตรวจจับ"><img alt="กรอบตรวจจับจากเฟรมหลักฐานล่าสุด"></button>
+    </div>
+    <div class="live-telemetry" hidden><span class="live-id"></span><span class="live-fps">— FPS</span><time class="live-time"></time><span class="live-overlay-state"></span></div>
+    <div class="live-ocr" hidden><span class="live-ocr-label"></span><span class="live-ocr-count"></span></div>
+    <div class="live-tile-controls"><select class="live-picker"></select><button type="button" class="secondary live-tracking" aria-pressed="false" hidden>กรอบ</button><button type="button" class="secondary live-details" hidden>รายละเอียด</button></div>
+    <p class="live-plate plate-display" hidden></p>
+    <div class="live-owner" hidden></div>
+    <p class="error live-error" hidden></p>
+    <button type="button" class="secondary live-retry" hidden>ลองรับภาพอีกครั้ง</button>
+  </article>
+</template>
+<dialog id="live-camera-details" aria-labelledby="live-detail-title">
+  <h2 id="live-detail-title"></h2><p id="live-detail-meta"></p>
+  <section id="live-detail-owner" class="event-owner owner-values" aria-label="ข้อมูลทะเบียนกลาง" hidden></section>
+  <div class="form-actions"><a class="button secondary" href="cameras.html">จัดการกล้อง</a><button id="live-stop" class="secondary" type="button">หยุด</button><button id="live-remove" class="danger" type="button">ลบแหล่งภาพ</button><form method="dialog"><button class="secondary">ปิด</button></form></div>
+</dialog>
 </body></html>

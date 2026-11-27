@@ -1,0 +1,19 @@
+# Apply to the existing Compose project that owns the postgres service.
+services:
+  postgres:
+    entrypoint: ["/bin/sh", "/usr/local/bin/licenseplate-postgres-tls"]
+    volumes:
+      - type: bind
+        source: ${LPR_TLS_WRAPPER_FILE:-./docker/postgres-tls.sh}
+        target: /usr/local/bin/licenseplate-postgres-tls
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LPR_TLS_CERT_DIR:-./.docker-secrets/existing-postgres/postgres-tls}
+        target: /run/input-tls
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /run/postgres-tls

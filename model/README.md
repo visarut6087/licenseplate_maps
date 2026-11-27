@@ -1,19 +1,22 @@
 # model/
 
-โมเดลสำเร็จพร้อมใช้งาน (finished artifacts). ทุก path อ้างอิงแบบ relative กับ project root (`trainocr/`).
+โมเดลสำเร็จสำหรับ `licenseplate_maps` ทุก path ของบริการอ้างอิงจากโฟลเดอร์โปรเจกต์
+
+บริการปัจจุบันใช้ `backend/pipeline.py` ตามลำดับ Detector → `classify.pt` บนแพตช์รอบป้าย → ภาพตัดจากกรอบ Detector → OCR → ตรวจรูปแบบทะเบียนตาม class ที่โมเดลเลือก ค่า `CLASSIFY_CONF` เริ่มต้นที่ `0.70` และผลไม่ชัดเจนใช้ `Unknown` คำสั่งเกี่ยวกับการเทรนและ `scripts/` ด้านล่างเป็นข้อมูลของชุดต้นทาง
 
 ## weights/detector.pt
 - YOLO detector, 1 class `license` — ใช้หากรอบป้ายทะเบียนเพื่อ crop (Stage 1 ของ pipeline)
 - เรียก: `model/weights/detector.pt`
 
 ## classify/
-โมเดล 2 — vehicle-type classifier (MobileNetV3-Small, 2 คลาส)
+โมเดล 2 — vehicle-type classifier (ตวั ท่ี backend ใช: `classify.pt`)
 
 | ไฟล์ | หน้าที่ |
 |---|---|
-| `model.pt` | weight ชุดสุดท้าย (final epoch) |
-| `best.pt` | weight ของ epoch ที่ val ดีที่สุด |
-| `class_map.json` | `{"0": "รถยนต", "1": "รถจักรยานยนต"}` |
+| `classify.pt` | **โมเดลท่ี backend โหลด** — ultralytics YOLO detect, 2 คลาส: `0 = Car license plate`, `1 = Motorcycle license plate` |
+| `model.pt` | (legacy) weight MobileNetV3-Small final epoch — backend ย่างไปใช `classify.pt` แล้ว |
+| `best.pt` | (legacy) weight MobileNetV3-Small ของ epoch ท่ี val ด่ีสุด — backend ย่างไปใช `classify.pt` แล้ว |
+| `class_map.json` | `{"0": "รถยนต", "1": "รถจักรยานยนต"}` แปล index ของ `classify.pt` เป็นภาษาไทย |
 | `metrics.json` | ประวัติการเทรน + test metrics |
 | `confusion_test.csv` | confusion matrix ชุด test |
 

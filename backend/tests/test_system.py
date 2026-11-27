@@ -2,6 +2,8 @@ import csv
 import io
 import json
 from types import SimpleNamespace
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import cv2
 import numpy as np
@@ -9,7 +11,9 @@ import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
 
+from backend.history_csv import BACKUP_DIR, UNIFIED_FIELDS, audit_history
 from backend.pipeline import Pipeline, parse_ocr
+import backend.storage as storage_module
 from backend.storage import Storage
 
 
@@ -23,19 +27,76 @@ def test_evidence_pair_and_order_survive_restart(tmp_path):
     source = SimpleNamespace(id='camera1', name='ทางเข้า', kind='camera')
     first = storage.save(data, frame, crop, source, '2026-11-17T10:00:00+07:00')
     storage = Storage(tmp_path)
+    first_partition = tmp_path / '2026-11-17.csv'
+    first_modified = first_partition.stat().st_mtime_ns
     second = storage.save(data, frame, crop, source, '2026-11-18T10:00:00+07:00')
     assert second['order'] > first['order']
     assert json.loads((tmp_path / first['json_file']).read_text(encoding='utf-8')) == first
     assert Image.open(tmp_path / first['full_image']).size == (120, 80)
     assert Image.open(tmp_path / first['crop_image']).size == (40, 20)
     rows = list(csv.DictReader(io.StringIO((tmp_path / 'all.csv').read_text(encoding='utf-8-sig'))))
-    assert [r['id'] for r in rows] == [first['id'], second['id']]
-    assert len(list(csv.DictReader(io.StringIO((tmp_path / '2026-11-17/plates.csv').read_text(encoding='utf-8-sig'))))) == 1
-    summary = list(csv.DictReader(io.StringIO((tmp_path / 'summary.csv').read_text(encoding='utf-8-sig'))))
-    assert list(summary[0]) == ['ลำดับ / เวลา', 'ทะเบียน / จังหวัด', 'ประเภทรถ', 'แหล่งภาพ']
-    assert summary[0]['ทะเบียน / จังหวัด'] == 'กข1234 | กรุงเทพมหานคร'
-    assert summary[0]['ประเภทรถ'] == 'รถยนต'
-    assert summary[0]['แหล่งภาพ'] == 'ทางเข้า'
+    assert [r['event_id'] for r in rows] == [first['id'], second['id']]
+    daily = list(csv.DictReader(io.StringIO((tmp_path / '2026-11-17.csv').read_text(encoding='utf-8-sig'))))
+    assert len(daily) == 1 and daily[0]['owner_name'] == daily[0]['unit_name'] == ''
+    assert tuple(rows[0]) == tuple(daily[0]) == UNIFIED_FIELDS
+    assert daily[0]['plate_number'] == 'กข1234' and daily[0]['province'] == 'กรุงเทพมหานคร'
+    assert daily[0]['vehicle_type'] == 'รถยนต' and daily[0]['source_name'] == 'ทางเข้า'
+    assert daily[0]['full_path'] == first['full_image']
+    assert first_partition.stat().st_mtime_ns == first_modified
+    assert not (tmp_path / 'summary.csv').exists()
+    assert not list(tmp_path.glob('*/plates.csv'))
+
+
+def test_migration_recovers_after_partial_publication_and_preserves_legacy_columns(tmp_path, monkeypatch):
+    storage = Storage(tmp_path)
+    source = SimpleNamespace(id='camera1', name='ทางเข้า', kind='camera')
+    event = storage.save({'plate_number': 'กข1234', 'province': 'กรุงเทพมหานคร', 'vehicle_type': 'รถยนต์'},
+                         np.zeros((24, 24, 3), dtype=np.uint8), Image.new('RGB', (8, 8)), source,
+                         '2026-11-17T10:00:00+07:00')
+    with storage.connect() as db:
+        db.execute('DELETE FROM csv_migration')
+    original = tmp_path / 'summary.csv'
+    summary = f"ลำดับ / เวลา,ทะเบียน / จังหวัด,ประเภทรถ,แหล่งภาพ,archive_note\n" \
+              f"#1 | {event['detected_at']},กข1234 | กรุงเทพมหานคร,รถยนต์,ทางเข้า,=1+2\n"
+    original.write_text(summary, encoding='utf-8-sig')
+    daily = tmp_path / '2026-11-17.csv'
+    legacy_daily = tmp_path / '2026-11-17' / 'plates.csv'
+    legacy_daily.write_text(storage.csv_text(), encoding='utf-8-sig')
+    legacy = {path: path.read_bytes() for path in (original, legacy_daily)}
+    write_snapshot = storage_module.write_snapshot
+
+    def locked(path, content):
+        if path == daily:
+            raise PermissionError('simulated locked CSV')
+        return write_snapshot(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage_module, 'write_snapshot', locked)
+        interrupted = Storage(tmp_path)
+        assert interrupted.failed_exports
+        assert all(path.read_bytes() == content for path, content in legacy.items())
+    migrated = Storage(tmp_path)
+    assert not migrated.failed_exports
+    assert all(not path.exists() for path in legacy)
+    backup = tmp_path / BACKUP_DIR
+    assert all((backup / path.relative_to(tmp_path)).read_bytes() == content for path, content in legacy.items())
+    with daily.open(encoding='utf-8-sig', newline='') as handle:
+        row, = csv.DictReader(handle)
+    assert row['archive_note'] == "'=1+2"
+    assert row['event_id'] == event['id'] and row['json_path'] == event['json_file']
+    assert not audit_history(migrated)['issues']
+    report = json.loads((backup / 'migration-report.json').read_text(encoding='utf-8'))
+    assert report['sqlite_events_before'] == report['unified_events_after'] == 1
+    original_daily = daily.read_bytes()
+    Storage(tmp_path)
+    assert daily.read_bytes() == original_daily
+    assert all((backup / path.relative_to(tmp_path)).read_bytes() == content for path, content in legacy.items())
+    daily.write_bytes(original_daily.replace(b'REVIEW', b'API_ERROR', 1))
+    issues = audit_history(migrated)['issues']
+    assert any(issue['kind'] == 'FIELD_MISMATCH' for issue in issues)
+    assert any(issue['kind'] == 'PARTITION_MISMATCH' for issue in issues)
+    Storage(tmp_path)
+    assert daily.read_bytes() == original_daily
 
 
 def test_ocr_rejects_prose_and_supports_fenced_json():
@@ -58,7 +119,7 @@ def test_model_status_reports_artifacts_without_loading(tmp_path, monkeypatch):
     (tmp_path / 'classify').mkdir()
     (tmp_path / 'ocr').mkdir()
     (tmp_path / 'weights/detector.pt').touch()
-    (tmp_path / 'classify/best.pt').touch()
+    (tmp_path / 'classify/classify.pt').touch()
     (tmp_path / 'ocr/adapter_config.json').touch()
     monkeypatch.setattr(module, 'MODEL', tmp_path)
     monkeypatch.setattr(module, 'BASE_MODEL', str(tmp_path / 'ocr-base'))
@@ -73,10 +134,9 @@ def test_model_status_reports_artifacts_without_loading(tmp_path, monkeypatch):
 
 def test_api_and_path_guard(tmp_path, monkeypatch):
     import backend.app as module
-    monkeypatch.setattr(module, 'RESULTS', tmp_path / 'results')
     monkeypatch.setattr(module, 'UPLOADS', tmp_path / 'uploads')
     monkeypatch.setattr(module, 'Storage', lambda: Storage(tmp_path / 'results'))
-    with TestClient(module.app) as client:
+    with TestClient(module.app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         assert client.get('/api/health').json()['status'] == 'ok'
         assert client.get('/api/events').json() == []
         assert client.post('/api/cameras', json={'name':'test','url':'file:///secret'}).status_code == 422
@@ -89,13 +149,57 @@ def test_api_and_path_guard(tmp_path, monkeypatch):
         assert client.get('/api/export.csv').content.startswith(b'\xef\xbb\xbf')
 
 
+def test_xlsx_export_matches_csv_and_preserves_text(tmp_path, monkeypatch):
+    import backend.app as module
+
+    storage = Storage(tmp_path / 'results')
+    monkeypatch.setattr(module, 'Storage', lambda: storage)
+    monkeypatch.setattr(module, 'UPLOADS', tmp_path / 'uploads')
+    with storage.connect() as db:
+        events = [
+            dict(order=1, plate_number='0012', digits='0012', source_name='=1+1', province='กรุงเทพมหานคร'),
+            dict(order=2, plate_number='กข 23', digits='23', vehicle_probability=0.9, media_seconds=12.5),
+        ]
+        for day, event in zip(('2026-11-17', '2026-11-18'), events):
+            db.execute('INSERT INTO events(id, day, payload) VALUES (?, ?, ?)',
+                       (str(event['order']), day, json.dumps(event)))
+
+    def read_rows(response):
+        with ZipFile(io.BytesIO(response.content)) as workbook:
+            root = ElementTree.fromstring(workbook.read('xl/worksheets/sheet1.xml'))
+        assert root.find('.//{*}f') is None
+        rows = []
+        for row in root.findall('.//{*}sheetData/{*}row'):
+            cells = {cell.attrib['r'].rstrip('0123456789'): cell.findtext('{*}is/{*}t') or cell.findtext('{*}v', '')
+                     for cell in row}
+            rows.append([cells.get(chr(65 + column), '') for column in range(len(storage.fields))])
+        return rows
+
+    with TestClient(module.app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        for query, count in [('', 2), ('?day=2026-11-17', 1), ('?day=2026-11-19', 0)]:
+            xlsx = client.get('/api/export.xlsx' + query)
+            csv_file = client.get('/api/export.csv' + query)
+            assert xlsx.status_code == 200
+            assert xlsx.headers['content-type'] == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            assert xlsx.headers['content-disposition'] == 'attachment; filename="plates.xlsx"'
+            rows = read_rows(xlsx)
+            expected_csv = [row.copy() for row in rows]
+            if count:
+                source_column = rows[0].index('source_name')
+                assert rows[1][source_column] == '=1+1'
+                expected_csv[1][source_column] = "'=1+1"
+            assert expected_csv == list(csv.reader(io.StringIO(csv_file.content.decode('utf-8-sig'))))
+            assert len(rows) == count + 1
+        assert client.get('/api/export.xlsx?day=invalid').status_code == 422
+
+
 def test_pipeline_order_full_frame_and_crop():
     torch = pytest.importorskip('torch')
     calls = []
     pipeline = Pipeline()
     pipeline.ready = pipeline.vision_ready = pipeline.ocr_ready = True
     pipeline.torch, pipeline.device = torch, 'cpu'
-    pipeline.labels = {'0':'รถยนต','1':'รถจักรยานยนต'}
+    pipeline.classifier_names = {0:'รถยนต',1:'รถจักรยานยนต'}
     boxes = SimpleNamespace(xyxy=torch.tensor([[30, 20, 70, 40]]), conf=torch.tensor([.95]))
     class Boxes:
         xyxy, conf = boxes.xyxy, boxes.conf
@@ -109,12 +213,16 @@ def test_pipeline_order_full_frame_and_crop():
             assert kwargs['conf'] == pytest.approx(YOLO_CONF)
             return [SimpleNamespace(boxes=Boxes())]
     pipeline.detector = Detector()
-    def transform(image):
-        calls.append('classify')
-        assert image.size == (120, 80)
-        return torch.zeros(3, 224, 224)
-    pipeline.transform = transform
-    pipeline.classifier = lambda tensor: torch.tensor([[5., 1.]])
+    class ClassifyBoxes:
+        cls, conf = torch.tensor([0.]), torch.tensor([.88])
+        def __len__(self):
+            return 1
+    class Classifier:
+        def __call__(self, patch):
+            calls.append('classify')
+            assert patch.shape[2] == 3
+            return [SimpleNamespace(boxes=ClassifyBoxes())]
+    pipeline.classifier = Classifier()
     class Inputs(dict):
         input_ids = torch.zeros(1, 3, dtype=torch.long)
         def to(self, device):
@@ -132,7 +240,8 @@ def test_pipeline_order_full_frame_and_crop():
     result = pipeline.run(np.zeros((80, 120, 3), dtype=np.uint8))
     assert calls == ['detect', 'classify', 'ocr']
     assert result[0][0]['box'] == [30, 20, 70, 40]
-    assert result[0][0]['vehicle_type'] == 'รถยนต'
+    assert result[0][0]['vehicle_type'] == 'Car'
+    assert result[0][0]['classifier_vehicle_label'] == 'รถยนต'
     calls.clear()
     class EmptyDetector:
         def predict(self, *args, **kwargs):
@@ -157,7 +266,7 @@ def test_mp4_capture_worker_and_evidence(tmp_path):
         def detect(self, frame):
             return [(dict(vehicle_type='รถยนต', vehicle_probability=.9, box=[10, 10, 50, 30]),
                      Image.fromarray(cv2.cvtColor(frame[10:30, 10:50], cv2.COLOR_BGR2RGB)))]
-        def recognize(self, crop):
+        def recognize(self, crop, classification=None):
             time.sleep(.1)
             assert crop.size == (40, 20)
             return dict(plate_number='ทด1234', digits='1234', province='กรุงเทพมหานคร')
@@ -201,7 +310,7 @@ def test_seek_discards_ocr_result_from_old_video_position(tmp_path):
     class SlowOCR:
         vision_error = ocr_error = None
 
-        def recognize(self, crop):
+        def recognize(self, crop, classification=None):
             started.set()
             assert release.wait(3)
             return dict(plate_number='กก1234', digits='1234', province='กรุงเทพมหานคร')
@@ -213,7 +322,7 @@ def test_seek_discards_ocr_result_from_old_video_position(tmp_path):
     crop = Image.fromarray(np.zeros((20, 40, 3), dtype=np.uint8))
     vision = dict(vehicle_type='รถยนต์', vehicle_probability=.9, box=[10, 10, 50, 30])
     source.ocr_started()
-    manager.ocr_jobs.put((source, frame, crop, vision, '2026-11-17T10:00:00+07:00', 0.0, 0))
+    manager.ocr_jobs.put((source, frame, crop, vision, '2026-11-17T10:00:00+07:00', 0.0, 0, frozenset()))
     try:
         assert started.wait(3)
         source.request_seek(20)

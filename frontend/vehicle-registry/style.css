@@ -1,0 +1,39 @@
+.vehicle-registry .registry-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; margin-bottom: 18px; }
+.vehicle-registry .registry-heading p { margin: 6px 0 0; color: var(--muted); }
+.vehicle-registry > .panel { margin-bottom: 14px; }
+#registry-search { display: grid; grid-template-columns: minmax(135px, .35fr) minmax(0, 1fr) auto; align-items: end; gap: 12px; border: 0; padding: 16px; }
+#registry-search label { margin: 0; }
+.vehicle-registry [hidden] { display: none; }
+#temporary-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+#temporary-create-panel { padding: 12px 16px; }
+#temporary-create fieldset {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px; border: 0; padding: 12px 0; margin: 0;
+}
+#temporary-summary { display: flex; flex-wrap: wrap; gap: 12px; }
+#temporary-summary > div { flex: 1 1 120px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+#temporary-summary dd { margin: 4px 0 0; font-size: 1.3rem; }
+#temporary-panel table { min-width: 850px; }
+.registry-layout { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.registry-scroll { overflow-x: auto; }
+.registry-scroll table { min-width: 565px; }
+.registry-scroll td { overflow-wrap: anywhere; }
+.registry-scroll td button { color: #9be8e0; text-decoration: underline; text-underline-offset: 3px; }
+.registry-scroll tr[data-selected] { background: #19383f; }
+#detail-fields { display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 8px 12px; padding: 0 16px; }
+#detail-fields dt { color: var(--muted); }
+#detail-fields dd { margin: 0; overflow-wrap: anywhere; }
+#registry-pages { justify-content: flex-end; }
+#registry-documents { flex-wrap: wrap; }
+#vehicle-image { max-width: calc(100% - 32px); max-height: 420px; margin: 0 16px 16px; object-fit: contain; }
+#history-rows { padding: 0 16px; }
+.history-event { border-bottom: 1px solid var(--line); padding: 12px 0; }
+.history-event p { margin: 6px 0; }
+.registry-evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.registry-evidence figure { margin: 0; }
+.registry-evidence button { display: block; width: 100%; padding: 4px; background: transparent; }
+.registry-evidence img { display: block; width: 100%; max-height: 180px; object-fit: contain; }
+#evidence-zoom { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+#evidence-zoom-image { display: block; max-width: min(86vw, 1200px); max-height: 82vh; object-fit: contain; }
+@media (max-width: 1250px) { .registry-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { #registry-search { grid-template-columns: minmax(0, 1fr); } }
