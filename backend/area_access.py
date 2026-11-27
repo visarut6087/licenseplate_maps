@@ -146,7 +146,6 @@ class CaptureSnapshot:
 
 
 class AreaTransaction(Protocol):
-    def can_manage(self, actor_id: str, area_id: str) -> bool: ...
     def registration(self, registration_id: str) -> AreaRegistration: ...
     def matching_registrations(self, area_id: str, plate: str, province: str) -> list[AreaRegistration]: ...
     def insert_registration(self, record: AreaRegistration, actor_id: str) -> None: ...
@@ -168,11 +167,11 @@ class AreaAccessService:
 
     def register(self, record: AreaRegistration, *, actor_id: str, at: datetime):
         require_aware(at)
+        if not actor_id:
+            raise ValueError('audit_actor_required')
         if record.period.status != 'PENDING':
             raise ValueError('pending_registration_required')
         with self.repository.transaction() as tx:
-            if not actor_id or not tx.can_manage(actor_id, record.area_id):
-                raise PermissionError('area_access_required')
             candidates = tx.matching_registrations(record.area_id, record.plate, record.province)
             if any(candidate.period.status in ('PENDING', 'APPROVED') and overlaps(candidate.period, record.period)
                    for candidate in candidates):
@@ -183,10 +182,10 @@ class AreaAccessService:
 
     def change_status(self, registration_id: str, target: str, *, actor_id: str, reason: str, at: datetime):
         require_aware(at)
+        if not actor_id:
+            raise ValueError('audit_actor_required')
         with self.repository.transaction() as tx:
             record = tx.registration(registration_id)
-            if not actor_id or not tx.can_manage(actor_id, record.area_id):
-                raise PermissionError('area_access_required')
             if not reason.strip() or not transition_allowed(record.period.status, target):
                 raise ValueError('invalid_registration_transition')
             updated = replace(record, period=replace(record.period, status=target))

@@ -122,6 +122,10 @@ def event_data(row, detail=False, supplemental=None):
         data = supplemental | {key: value for key, value in data.items() if value is not None and value != ''}
     fields = DETAIL_FIELDS if detail else LIST_FIELDS
     result = {key: redact(data[key]) for key in fields if key in data}
+    visitor = data.get('visitor_registration')
+    if isinstance(visitor, dict):
+        result['visitor_registration'] = {key: redact(visitor.get(key)) for key in (
+            'registration_no', 'name', 'organization', 'valid_until', 'access_status')}
     registry = data.get('registry')
     if isinstance(registry, dict):
         result['registration_reason'] = redact(registry.get('reason'))

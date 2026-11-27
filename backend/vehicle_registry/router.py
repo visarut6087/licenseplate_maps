@@ -90,23 +90,10 @@ def registry_service(request: Request):
     return service
 
 
-def registry_access(request: Request):
-    user = request.scope.get('user')
-    auth = request.scope.get('auth')
-    return bool(getattr(user, 'is_authenticated', False)
-                and 'vehicle_registry:read' in getattr(auth, 'scopes', ()))
-
-
-def require_registry_access(allowed: Annotated[bool, Depends(registry_access)]):
-    if not allowed:
-        raise HTTPException(403, 'registry_access_required', headers=NO_STORE)
-
-
 Registry = Annotated[RegistryService, Depends(registry_service)]
-Access = Depends(require_registry_access)
 
 
-@router.get('/advanced-search', dependencies=[Access])
+@router.get('/advanced-search')
 def advanced_search(request: Request, search_type: Literal['plate', 'name', 'unit', 'camera'],
                     q: Annotated[str, Query(min_length=1, max_length=160)],
                     limit: Annotated[int, Query(ge=1, le=50)] = 25,
@@ -145,7 +132,7 @@ def advanced_search(request: Request, search_type: Literal['plate', 'name', 'uni
                 source='central')
 
 
-@router.get('/vehicle-detail', dependencies=[Access])
+@router.get('/vehicle-detail')
 def vehicle_detail(request: Request, reference: Annotated[str, Query(min_length=32, max_length=32)],
                    limit: Annotated[int, Query(ge=1, le=25)] = 10,
                    offset: Annotated[int, Query(ge=0, le=100_000)] = 0, include_central: bool = True):
@@ -171,7 +158,7 @@ def vehicle_detail(request: Request, reference: Annotated[str, Query(min_length=
     return result
 
 
-@router.get('/history-evidence/{event_id}/{kind}', dependencies=[Access])
+@router.get('/history-evidence/{event_id}/{kind}')
 def history_evidence(request: Request, event_id: Annotated[str, Path(pattern=EVENT_ID.pattern)],
                      kind: Literal['full', 'crop'], reference: Annotated[str, Query(min_length=32, max_length=32)]):
     state = request.app.state
@@ -184,19 +171,17 @@ def history_evidence(request: Request, event_id: Annotated[str, Path(pattern=EVE
 
 
 @router.get('/events', response_model=list[EventRegistration])
-def registration_events(request: Request, event_id: Annotated[list[str], Query(min_length=1, max_length=120)],
-                        allowed: Annotated[bool, Depends(registry_access)]):
+def registration_events(request: Request, event_id: Annotated[list[str], Query(min_length=1, max_length=120)]):
     if any(not EVENT_ID.fullmatch(value) for value in event_id):
         raise HTTPException(422, 'invalid_request', headers=NO_STORE)
     worker = getattr(request.app.state, 'vehicle_event_lookup', None)
     if worker is None:
         raise HTTPException(503, 'registry_not_configured', headers=NO_STORE)
-    results = worker.event_results(event_id)
-    return results if allowed else [result | {'owner': None} for result in results]
+    return worker.event_results(event_id)
 
 
 @router.post('/events/{event_id}/retry', status_code=202, response_model=EventRegistration,
-             dependencies=[Access, Depends(registry_service)])
+             dependencies=[Depends(registry_service)])
 def retry_event(request: Request, event_id: str):
     if not EVENT_ID.fullmatch(event_id):
         raise HTTPException(422, 'invalid_request', headers=NO_STORE)
@@ -216,17 +201,17 @@ def lookup(query, service):
         raise HTTPException(error.status, error.code, headers=NO_STORE) from None
 
 
-@router.get('/search', response_model=VehiclePage, dependencies=[Access])
+@router.get('/search', response_model=VehiclePage)
 def get_search(query: Annotated[SearchRequest, Query()], service: Registry):
     return lookup(query, service)
 
 
-@router.post('/search', response_model=VehiclePage, dependencies=[Access])
+@router.post('/search', response_model=VehiclePage)
 def search(query: SearchRequest, service: Registry):
     return lookup(query, service)
 
 
-@router.post('/detail', response_model=Vehicle, dependencies=[Access])
+@router.post('/detail', response_model=Vehicle)
 def detail(query: DetailRequest, service: Registry):
     for vehicle in lookup(query, service).items:
         if hmac.compare_digest(vehicle.reference, query.reference):
@@ -237,7 +222,7 @@ def detail(query: DetailRequest, service: Registry):
 router.include_router(temporary_router)
 
 
-@router.get('/{rg_id}/{kind}', dependencies=[Access])
+@router.get('/{rg_id}/{kind}')
 def document(rg_id: Annotated[str, Path(pattern=ID_PATTERN)], kind: DocumentKind, service: Registry):
     try:
         file = service.document(rg_id, kind)

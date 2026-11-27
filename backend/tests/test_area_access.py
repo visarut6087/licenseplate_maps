@@ -45,7 +45,7 @@ def test_approval_is_terminal_after_revocation_and_periods_are_half_open():
         Registration('invalid', 'PENDING', START, START)
 
 
-def test_area_service_authorizes_transitions_and_records_camera_snapshot():
+def test_area_service_audits_transitions_and_records_camera_snapshot():
     class FixtureRepository:
         def __init__(self):
             self.records = {}
@@ -54,9 +54,6 @@ def test_area_service_authorizes_transitions_and_records_camera_snapshot():
 
         def transaction(self):
             return nullcontext(self)
-
-        def can_manage(self, actor_id, area_id):
-            return (actor_id, area_id) == ('fixture-actor', 'area-a')
 
         def registration(self, registration_id):
             return self.records[registration_id]
@@ -79,8 +76,8 @@ def test_area_service_authorizes_transitions_and_records_camera_snapshot():
     repository = FixtureRepository()
     service = AreaAccessService(repository)
     registration = AreaRegistration(Registration('reg-a', 'PENDING', START, END), 'area-a', 'plate', 'province', 'VISITOR')
-    with pytest.raises(PermissionError):
-        service.register(registration, actor_id='unauthorized', at=START)
+    with pytest.raises(ValueError, match='audit_actor_required'):
+        service.register(registration, actor_id='', at=START)
     service.register(registration, actor_id='fixture-actor', at=START)
     with pytest.raises(ValueError, match='overlapping_registration'):
         service.register(registration, actor_id='fixture-actor', at=START)

@@ -41,10 +41,6 @@ STATUS_LABELS = {
 HISTORY = '/api/vehicle-registry'
 
 
-@pytest.fixture(autouse=True)
-def authorize_mock_registry(monkeypatch):
-    monkeypatch.setitem(app_module.app.dependency_overrides, router_module.registry_access, lambda: True)
-
 
 def central_page(*items, more=False, offset=0, limit=25):
     return httpx.Response(200, json=dict(items=items, hasMore=more, limit=limit, offset=offset,
@@ -452,11 +448,10 @@ def test_advanced_registry_search_and_scoped_history(registry):
         assert search('unit', 'FIXTURE', limit=1).json()['hasMore']
         assert search('unit', 'FIXTURE', limit=1, offset=1).json()['count'] == 1
         cameras = search('camera', camera_id).json()['items']
-        assert len(cameras) == 3
+        assert len(cameras) == 2
         registered = next(row for row in cameras if row['registrant'] == 'Previous registrant')
         assert registered['detections'] == 2
-        unregistered = next(row for row in cameras if row['status'] == 'NOT_REGISTERED')
-        assert unregistered['registrant'] is None
+        assert all(row['status'] == 'MATCHED' for row in cameras)
         assert not upstream.calls
         central, = search('plate', '๖ กล ๔๕๓').json()['items']
         assert central['registrant'] == 'Current registrant' and central['detections'] == 3
@@ -467,9 +462,8 @@ def test_advanced_registry_search_and_scoped_history(registry):
         assert history['items'][0]['detected_at'] == '2026-11-21T01:00:00+07:00'
         assert history['items'][0]['location'] == 'Fixture location'
         assert history['items'][0]['recorded_registrant'] == 'Previous registrant'
-        local = client.get(HISTORY + '/vehicle-detail', params={'reference':unregistered['reference']}).json()
-        assert local['central'] is None and local['history']['items'][0]['event_id'] == unknown['id']
-        assert local['history']['items'][0]['recorded_registrant'] is None
+        local = client.get('/api/detection-logs/' + unknown['id']).json()
+        assert local['event_id'] == unknown['id'] and local['registry_status'] == 'NOT_REGISTERED'
         params = {'reference': central['reference']}
         path = f'{HISTORY}/history-evidence/{newer["id"]}/'
         assert client.get(path + 'full', params=params).content == (

@@ -1,4 +1,4 @@
-"""Authenticated temporary visitor registration using the existing PostgreSQL schema."""
+"""Temporary visitor registration behind the deployment's external access controls."""
 
 from contextlib import contextmanager
 from datetime import timezone
@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
 
 from ..area_access import Registration, approve_visitor, transition_allowed
+from ..config import deployment_env
 from ..thai_plate import CAR, MOTORCYCLE, PROVINCES, normalized
 
 router = APIRouter(prefix='/temporary')
@@ -48,17 +49,13 @@ class Decision(BaseModel):
     reason: RequiredText
 
 
-def actor(request: Request):
-    user = request.scope.get('user')
-    auth = request.scope.get('auth')
-    if not getattr(user, 'is_authenticated', False) or 'area_registration:manage' not in getattr(auth, 'scopes', ()):
-        raise HTTPException(403, 'temporary_registration_access_required')
+def actor():
     try:
-        value = int(user.identity)
+        value = int(deployment_env().get('TEMPORARY_REGISTRATION_ACTOR_ID') or '')
         if not 0 < value < 2**63:
             raise ValueError
-    except (AttributeError, NotImplementedError, TypeError, ValueError):
-        raise HTTPException(403, 'temporary_registration_access_required') from None
+    except (TypeError, ValueError):
+        raise HTTPException(503, 'temporary_registration_actor_not_configured') from None
     return value
 
 
@@ -78,25 +75,22 @@ def transaction(request, *, write=False):
 
 
 @router.get('')
-def listing(request: Request, response: Response, user_id: Annotated[int, Depends(actor)], q: str = Query('', max_length=160),
+def listing(request: Request, response: Response, q: str = Query('', max_length=160),
             area_id: int | None = Query(None, gt=0, le=2**63-1),
             status: Literal['PENDING_APPROVAL', 'ACTIVE', 'EXPIRED', 'REJECTED', 'REVOKED'] | None = None,
             limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0, le=100000)):
     with transaction(request) as db:
-        areas = db.execute("""SELECT a.area_id::text, a.area_name, p.can_register, p.can_approve FROM lpr.areas a
-            JOIN lpr.user_area_permissions p USING (area_id) WHERE p.user_id=%s AND p.can_view
-            AND a.is_active ORDER BY a.area_name""", (user_id,)).fetchall()
+        areas = db.execute("""SELECT area_id::text, area_name FROM lpr.areas
+            WHERE is_active ORDER BY area_name""").fetchall()
         db.execute("""SELECT v.registration_id::text, v.registration_no, v.plate_number, v.province,
-            v.owner_name, v.area_id::text, v.area_name, v.valid_from, v.valid_until, v.effective_status, p.can_register,
-            p.can_approve AND v.registered_by <> p.user_id AS can_approve, p.can_approve AS can_revoke
-            FROM lpr.v_area_registrations v JOIN lpr.user_area_permissions p USING (area_id)
-            WHERE p.user_id=%s AND p.can_view AND v.registration_type='VISITOR'
+            v.owner_name, v.area_id::text, v.area_name, v.valid_from, v.valid_until, v.effective_status
+            FROM lpr.v_area_registrations v WHERE v.registration_type='VISITOR'
               AND (%s::bigint IS NULL OR v.area_id=%s)
               AND (%s::text IS NULL OR v.effective_status=%s)
               AND (strpos(lower(v.owner_name), lower(%s))>0 OR strpos(v.plate_number,nullif(%s,''))>0
                    OR strpos(lower(v.registration_no), lower(%s))>0)
             ORDER BY v.created_at DESC, v.registration_id DESC LIMIT %s OFFSET %s""",
-                   (user_id, area_id, area_id, status, status, q, normalized(q), q, limit + 1, offset))
+                   (area_id, area_id, status, status, q, normalized(q), q, limit + 1, offset))
         rows = db.fetchall()
         summary = db.execute("""SELECT
             count(*) FILTER (WHERE (v.created_at AT TIME ZONE 'Asia/Bangkok')::date =
@@ -105,9 +99,8 @@ def listing(request: Request, response: Response, user_id: Annotated[int, Depend
             count(*) FILTER (WHERE v.effective_status='ACTIVE') AS active,
             count(*) FILTER (WHERE v.effective_status='EXPIRED') AS expired,
             count(*) FILTER (WHERE v.effective_status='REVOKED') AS revoked
-            FROM lpr.v_area_registrations v JOIN lpr.user_area_permissions p USING (area_id)
-            WHERE p.user_id=%s AND p.can_view AND v.registration_type='VISITOR'
-            AND (%s::bigint IS NULL OR v.area_id=%s)""", (user_id, area_id, area_id)).fetchone()
+            FROM lpr.v_area_registrations v WHERE v.registration_type='VISITOR'
+            AND (%s::bigint IS NULL OR v.area_id=%s)""", (area_id, area_id)).fetchone()
     response.headers['Cache-Control'] = 'no-store'
     return {'areas': areas, 'provinces': sorted(PROVINCES), 'items': rows[:limit], 'has_more': len(rows) > limit,
             'summary': summary}
@@ -120,16 +113,14 @@ def audit(db, actor_id, registration_id, action, details):
 
 
 @router.get('/{registration_id}')
-def detail(request: Request, response: Response, registration_id: Annotated[int, Path(gt=0, le=2**63-1)],
-           user_id: Annotated[int, Depends(actor)]):
+def detail(request: Request, response: Response, registration_id: Annotated[int, Path(gt=0, le=2**63-1)]):
     with transaction(request) as db:
         item = db.execute("""SELECT v.registration_id::text, v.registration_no, v.plate_number, v.province,
             v.vehicle_type,v.vehicle_brand,v.vehicle_model,v.vehicle_color,v.owner_name,v.unit_name,
             v.area_id::text,v.area_name,v.visit_purpose,v.contact_person,v.note,v.registration_type,v.registration_source,
             v.valid_from,v.valid_until,v.effective_status
-            FROM lpr.v_area_registrations v JOIN lpr.user_area_permissions p USING (area_id)
-            WHERE v.registration_id=%s AND p.user_id=%s AND p.can_view AND v.registration_type='VISITOR'""",
-                          (registration_id, user_id)).fetchone()
+            FROM lpr.v_area_registrations v
+            WHERE v.registration_id=%s AND v.registration_type='VISITOR'""", (registration_id,)).fetchone()
     if item is None:
         raise HTTPException(404, 'temporary_registration_not_found')
     response.headers['Cache-Control'] = 'no-store'
@@ -139,10 +130,9 @@ def detail(request: Request, response: Response, registration_id: Annotated[int,
 @router.post('', status_code=201)
 def create(request: Request, form: VisitorForm, user_id: Annotated[int, Depends(actor)]):
     with transaction(request, write=True) as db:
-        db.execute("""SELECT 1 FROM lpr.areas a JOIN lpr.user_area_permissions p USING (area_id)
-            WHERE p.user_id=%s AND a.area_id=%s AND a.is_active AND p.can_register""", (user_id, form.area_id))
+        db.execute('SELECT 1 FROM lpr.areas WHERE area_id=%s AND is_active', (form.area_id,))
         if not db.fetchone():
-            raise HTTPException(403, 'temporary_registration_access_required')
+            raise HTTPException(422, 'temporary_registration_area_inactive')
         db.execute('SELECT pg_advisory_xact_lock(%s::bigint)', (form.area_id,))
         db.execute("""SELECT 1 FROM lpr.area_vehicle_registrations WHERE area_id=%s AND plate_number=%s
             AND province=%s AND (approval_status='PENDING' OR (approval_status='APPROVED'
@@ -171,11 +161,10 @@ def decide(request: Request, registration_id: Annotated[int, Path(gt=0, le=2**63
     target = {'approve': 'APPROVED', 'reject': 'REJECTED', 'revoke': 'REVOKED'}[action]
     with transaction(request, write=True) as db:
         row = db.execute("""SELECT r.* FROM lpr.area_vehicle_registrations r
-            JOIN lpr.user_area_permissions p USING (area_id)
-            WHERE p.user_id=%s AND p.can_approve AND r.registration_id=%s AND r.registration_type='VISITOR'
-            FOR UPDATE OF r""", (user_id, registration_id)).fetchone()
-        if not row or (target in ('APPROVED', 'REJECTED') and user_id == row['registered_by']):
-            raise HTTPException(403, 'temporary_registration_access_required')
+            WHERE r.registration_id=%s AND r.registration_type='VISITOR'
+            FOR UPDATE OF r""", (registration_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'temporary_registration_not_found')
         if not transition_allowed(row['approval_status'], target):
             raise HTTPException(409, 'invalid_registration_transition')
         db.execute('SELECT pg_advisory_xact_lock(%s::bigint)', (row['area_id'],))

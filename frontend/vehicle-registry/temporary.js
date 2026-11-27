@@ -45,7 +45,7 @@ function renderItem(item) {
   tr.insertCell().textContent = labels[item.effective_status] ?? item.effective_status;
   const controls = tr.insertCell();
   const createPanel = byId('temporary-create-panel');
-  if (item.effective_status === 'EXPIRED' && item.can_register &&
+  if (item.effective_status === 'EXPIRED' &&
       [...form.elements.area_id.options].some(option => option.value === item.area_id)) {
     const renew = document.createElement('button');
     renew.type = 'button';
@@ -69,8 +69,8 @@ function renderItem(item) {
     });
     controls.append(renew);
   }
-  const available = item.can_approve && item.effective_status === 'PENDING_APPROVAL' ? ['approve','reject']
-    : (active && item.can_revoke ? ['revoke'] : []);
+  const available = item.effective_status === 'PENDING_APPROVAL' ? ['approve','reject']
+    : (active ? ['revoke'] : []);
   for (const action of available) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -109,10 +109,9 @@ async function load() {
     const data = await backendRequest(endpoint, params, controller.signal);
     if (controller.signal.aborted) return;
     replaceOptions(filters.elements.area_id, data.areas.map(area => new Option(area.area_name, area.area_id)), 'ทั้งหมด');
-    const allowed = data.areas.filter(area => area.can_register);
-    replaceOptions(form.elements.area_id, allowed.map(area => new Option(area.area_name, area.area_id)), 'เลือกพื้นที่');
+    replaceOptions(form.elements.area_id, data.areas.map(area => new Option(area.area_name, area.area_id)), 'เลือกพื้นที่');
     replaceOptions(form.elements.province, data.provinces.map(province => new Option(province, province)), 'เลือกจังหวัด');
-    byId('temporary-create-panel').hidden = !allowed.length;
+    byId('temporary-create-panel').hidden = !data.areas.length;
     for (const [key, label] of Object.entries({today:'ลงทะเบียนวันนี้', pending:'รออนุมัติ', active:'ใช้งานได้',
       expired:'หมดอายุ', revoked:'ยกเลิก'})) {
       const group = document.createElement('div');

@@ -33,6 +33,13 @@ EVENTS = """
       LEFT JOIN lpr.event_images f ON f.event_id=e.event_id AND f.image_type='FULL'
       LEFT JOIN lpr.event_images p ON p.event_id=e.event_id AND p.image_type='CROP'
 """
+VISITOR_EVENTS = EVENTS.replace('to_jsonb(p)', """to_jsonb(p),
+    (SELECT jsonb_build_object('registration_no', v.registration_no, 'name', v.owner_name,
+             'organization', v.unit_name, 'valid_until', v.valid_until, 'access_status', a.access_status)
+       FROM lpr.area_access_logs a
+       JOIN lpr.area_vehicle_registrations v ON v.registration_id=a.registration_id AND v.area_id=a.area_id
+      WHERE a.event_id=e.event_id AND v.registration_type='VISITOR'
+      ORDER BY a.access_log_id DESC LIMIT 1)""", 1)
 
 
 def required_runtime_grants(report):
@@ -61,11 +68,14 @@ def upsert(db, table, row, *, update=False, where=None):
 
 
 def projection(row):
-    event, registry, source, camera, full, crop = row
+    event, registry, source, camera, full, crop, *visitor = row
     images = {'full': full or {}, 'crop': crop or {}}
     stamp = event['detected_at']
     event_id = event['event_id']
     record = dict(event['metadata'] or {})
+    record.pop('visitor_registration', None)
+    if visitor and visitor[0]:
+        record['visitor_registration'] = visitor[0]
     track_id = event['track_id']
     if isinstance(track_id, str) and track_id.isascii() and track_id.isdigit():
         track_id = int(track_id)
@@ -232,6 +242,8 @@ class PostgresStorage(Storage):
                 if required_runtime_grants(report):
                     raise ImportBlocked('POSTGRESQL_RUNTIME_PERMISSIONS_REQUIRED')
                 grants = {name: (read, insert) for name, _, read, insert, _ in report['relations']}
+                self.visitor_history_available = (grants.get('area_vehicle_registrations', (False, False))[0]
+                                                  and grants.get('area_access_logs', (False, False))[0])
                 self.area_access_available = (
                     grants.get('area_vehicle_registrations', (False, False))[0]
                     and all(grants.get('area_access_logs', (False, False)))
@@ -386,7 +398,8 @@ class PostgresStorage(Storage):
             super().refresh_exports(day, event_id=item_id)
         return True
 
-    def records(self, *, event_ids=None, source=None, day=None, include_pending=False, limit=None):
+    def records(self, *, event_ids=None, source=None, day=None, include_pending=False, limit=None,
+                include_visitor=False):
         predicates, params = [], []
         if not include_pending:
             predicates.append("e.event_status='FINALIZED'")
@@ -399,7 +412,8 @@ class PostgresStorage(Storage):
         if day:
             predicates.append("(e.detected_at AT TIME ZONE 'Asia/Bangkok')::date=%s")
             params.append(day)
-        query = EVENTS + (' WHERE ' + ' AND '.join(predicates) if predicates else '')
+        query = VISITOR_EVENTS if include_visitor and self.visitor_history_available else EVENTS
+        query += ' WHERE ' + ' AND '.join(predicates) if predicates else ''
         query += ' ORDER BY e.event_no ' + ('DESC' if limit is not None else 'ASC')
         if limit is not None:
             query += ' LIMIT %s'
@@ -433,7 +447,8 @@ class PostgresStorage(Storage):
                    extras.get(event['id']))
 
     def history_index(self, *, include_pending=False, event_id=None):
-        records = self.records(include_pending=include_pending, event_ids=[event_id] if event_id else None)
+        records = self.records(include_pending=include_pending, event_ids=[event_id] if event_id else None,
+                               include_visitor=True)
         index = sqlite3.connect(':memory:')
         try:
             index.execute(EMPTY_SCHEMA)

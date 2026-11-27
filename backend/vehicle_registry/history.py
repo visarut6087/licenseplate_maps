@@ -97,6 +97,7 @@ def local_search(db, cameras, kind, query, limit, offset, references):
         where = "(json_extract(payload,'$.camera_id')=? OR (json_extract(payload,'$.camera_id') IS NULL"
         where += f" AND source IN ({','.join('?' for _ in sources)})))"
         where += " AND coalesce(json_extract(payload,'$.source_kind'),'camera')='camera'"
+        where += f" AND {VERIFIED}"
         params = (query, *sources)
     else:
         field = {'name': 'owner_name', 'unit': 'unit_name'}[kind]

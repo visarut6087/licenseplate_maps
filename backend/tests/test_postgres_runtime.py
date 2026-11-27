@@ -63,6 +63,10 @@ def test_postgresql_projection_keeps_event_and_evidence_contract():
     assert result['full_image'] == image['local_staging_path']
     assert result['full_upload_status'] == 'PENDING'
     assert 'internal-only-fixture' not in str(result)
+    visitor = {'registration_no': 'VIS-fixture', 'name': 'Visitor Fixture', 'access_status': 'AUTHORIZED'}
+    combined = projection((event, registry, source, None, image, None, visitor))
+    assert combined['visitor_registration'] == visitor
+    assert combined['registry']['owner_name'] == 'Fixture Owner'
 
 
 def test_runtime_grants_require_update_only_for_written_relations():

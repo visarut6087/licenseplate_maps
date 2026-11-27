@@ -36,18 +36,19 @@ def test_approval_uses_half_open_24_hours_from_approval():
     assert approved.effective_status(approved.valid_until + timedelta(hours=1)) == 'EXPIRED'
 
 
-def test_temporary_endpoints_require_trusted_identity_and_use_postgres():
+def test_temporary_endpoints_use_postgres_without_web_identity(monkeypatch):
+    monkeypatch.setattr(temporary, 'deployment_env', lambda: {})
     app = FastAPI()
     app.include_router(temporary.router)
     app.state.storage = SimpleNamespace(backend_name='sqlite')
+
     with TestClient(app) as client:
-        assert client.get('/temporary', headers={'X-Remote-User': '7'}).status_code == 403
-        assert client.post('/temporary', json=fixture_form()).status_code == 403
-        app.dependency_overrides[temporary.actor] = lambda: 7
-        assert client.get('/temporary').status_code == 503
+        assert client.get('/temporary').json()['detail'] == 'temporary_registration_unavailable'
+        assert client.get('/temporary/7').status_code == 503
+        assert client.post('/temporary', json=fixture_form()).json()['detail'] == 'temporary_registration_actor_not_configured'
 
 
-def test_approval_audits_database_clock_and_blocks_self_approval(monkeypatch):
+def test_approval_audits_database_clock_and_configured_actor(monkeypatch):
     at = datetime(2026, 11, 27, tzinfo=timezone.utc)
     calls = []
     pending = dict(area_id=7, registered_by=2, approval_status='PENDING', plate_number='กข1234',
@@ -61,12 +62,9 @@ def test_approval_audits_database_clock_and_blocks_self_approval(monkeypatch):
     monkeypatch.setattr(temporary, 'transaction', lambda *_, **__: nullcontext(SimpleNamespace(execute=execute)))
     app = FastAPI()
     app.include_router(temporary.router)
-    app.dependency_overrides[temporary.actor] = lambda: 2
+    monkeypatch.setattr(temporary, 'deployment_env', lambda: {'TEMPORARY_REGISTRATION_ACTOR_ID': '2'})
     with TestClient(app) as client:
-        assert client.post('/temporary/41/approve', json={'reason': 'checked'}).status_code == 403
-        assert len(calls) == 1
-        app.dependency_overrides[temporary.actor] = lambda: 3
         assert client.post('/temporary/41/approve', json={'reason': 'checked'}).status_code == 200
     update = next(params for query, params in calls if query.lstrip().startswith('UPDATE'))
-    assert update == (3, at, at, at + timedelta(hours=24), at, 41)
+    assert update == (2, at, at, at + timedelta(hours=24), at, 41)
     assert 'INSERT INTO lpr.audit_logs' in calls[-1][0]

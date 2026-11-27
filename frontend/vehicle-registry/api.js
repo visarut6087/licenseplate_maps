@@ -3,12 +3,12 @@ try { base = localStorage.getItem('plate_api_url') || base; } catch {}
 if (globalThis.document?.querySelector('meta[name="plate-api-origin"]')) base = globalThis.location.origin;
 
 const messages = {
-  temporary_registration_access_required: 'ต้องมีสิทธิ์จัดการทะเบียนผู้มาติดต่อ',
+  temporary_registration_actor_not_configured: 'ยังไม่ได้ตั้งค่าผู้บันทึกรายการบนเซิร์ฟเวอร์',
+  temporary_registration_area_inactive: 'พื้นที่นี้ไม่ได้เปิดรับลงทะเบียน',
   temporary_registration_permissions_unavailable: 'บัญชีฐานข้อมูลยังไม่มีสิทธิ์ใช้งานทะเบียนผู้มาติดต่อ',
   temporary_registration_unavailable: 'ระบบทะเบียนผู้มาติดต่อยังไม่พร้อม',
   overlapping_registration: 'ทะเบียนนี้มีคำขอหรือสิทธิ์ที่ยังใช้งานได้ในพื้นที่เดียวกัน',
   invalid_registration_transition: 'สถานะรายการเปลี่ยนแล้ว กรุณาโหลดข้อมูลใหม่',
-  registry_access_required: 'ต้องมีสิทธิ์ดูข้อมูลทะเบียนรถและประวัติ กรุณาติดต่อผู้ดูแล',
   registry_not_configured: 'ระบบทะเบียนยังตั้งค่าไม่ครบ กรุณาติดต่อผู้ดูแล',
   registry_documents_not_configured: 'ระบบยังไม่ได้ตั้งค่าสิทธิ์สำหรับเปิดเอกสาร',
   central_unauthorized: 'ระบบทะเบียนกลางปฏิเสธสิทธิ์ของ backend',

@@ -89,7 +89,7 @@ app.include_router(vehicle_registry_router)
 
 @app.middleware('http')
 async def local_access(request: Request, call_next):
-    # The application is operated by the logged-in user on this computer.
+    # Only the local browser and the deployment proxy may reach this backend.
     try:
         loopback = request.client is not None and ip_address(request.client.host).is_loopback
     except ValueError:

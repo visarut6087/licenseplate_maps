@@ -153,7 +153,7 @@
       }
       row.append(order, element('td', dateText(event.detected_at)), plate,
         vehicle, element('td', event.source_name || '—'), status, element('td', ocrConfidence(event)), thumbnail);
-      const ownerCells = Array.from({ length: 5 }, () => element('td', '', 'owner-log-value'));
+      const ownerCells = Array.from({ length: 6 }, () => element('td', '', 'owner-log-value'));
       ownerCells[1].colSpan = 2;
       row.append(...ownerCells);
       return [event, ownerCells];
@@ -164,11 +164,12 @@
   }
 
   function renderOwnerValues() {
-    for (const [event, [status, registrant, brand, model, color]] of ownerRows) {
+    for (const [event, [status, registrant, brand, model, color, visitor]] of ownerRows) {
       const owner = owners.owner(event);
       owners.renderRegistrant(registrant, event, '-');
+      const registration = event.visitor_registration;
       const values = [[status, owners.status(event)], [brand, owner?.rg_brand], [model, owner?.rg_model],
-        [color, owner?.rg_color]];
+        [color, owner?.rg_color], [visitor, registration && [registration.name, registration.access_status].filter(Boolean).join(' · ')]];
       for (const [cell, value] of values) {
         const label = value ?? '-';
         if (cell.textContent !== label) cell.textContent = label;
@@ -240,6 +241,12 @@
           Number.isInteger(candidate?.class_id) && Number.isFinite(candidate.confidence));
         if (candidates.length) fields.push(['ผล Classifier แต่ละคลาส', candidates.map((candidate) =>
           '#' + candidate.class_id + ' · ' + (candidate.confidence * 100).toFixed(1) + '%').join(' / ')]);
+      }
+      if (item.visitor_registration) {
+        const visitor = item.visitor_registration;
+        fields.push(['ผู้มาติดต่อ', visitor.name], ['หน่วยงานผู้มาติดต่อ', visitor.organization],
+          ['เลขทะเบียนชั่วคราว', visitor.registration_no], ['ผลตรวจสิทธิ์เข้าพื้นที่', visitor.access_status],
+          ['สิทธิ์หมดอายุ', visitor.valid_until ? dateText(visitor.valid_until) : '—']);
       }
       byId('event-fields').replaceChildren(...fields.flatMap(([label, value]) => [
         element('dt', label), element('dd', value || '—'),

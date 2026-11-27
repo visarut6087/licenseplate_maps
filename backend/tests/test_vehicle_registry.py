@@ -70,20 +70,16 @@ def upstream(config, monkeypatch):
     return stub
 
 
-def app_client(*, authorized=True):
+def app_client():
     app = FastAPI()
     app.include_router(endpoint.router)
-    if authorized:
-        app.dependency_overrides[endpoint.registry_access] = lambda: True
     return TestClient(app)
 
 
-def test_registry_rejects_identity_headers_without_authenticated_session(upstream):
-    with app_client(authorized=False) as client:
-        response = client.get(ROOT + '/advanced-search', params={'search_type': 'name', 'q': 'Fixture'},
-                              headers={'X-Remote-User': 'fixture', 'Authorization': 'Bearer fixture'})
-    assert response.status_code == 403
-    assert response.json()['detail'] == 'registry_access_required'
+def test_registry_validates_lookup_without_a_web_session(upstream):
+    with app_client() as client:
+        response = client.get(ROOT + '/advanced-search', params={'search_type': 'plate', 'q': '1234'})
+    assert response.status_code == 422
 
 
 def test_schema_and_get_pagination(upstream):
