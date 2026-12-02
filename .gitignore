@@ -1,4 +1,4 @@
-.venv/
+# Local configuration, credentials and certificates
 .env
 .env.*
 !.env.example
@@ -6,25 +6,41 @@
 *.pem
 *.key
 *.crt
+*.cer
 *.pfx
 *.p12
-*.sqlite
-*.sqlite3
-*.sqlite3-*
-*.db
-*.pyc
-.python/
-.cache/
-__pycache__/
-.pytest_cache/
-.pytest_tmp/
-model/ocr-base/
-*.pt
-*.pth
-*.safetensors
-*.onnx
+
+# Runtime data, evidence and database backups
 results/
 uploads/
 camera-configs/
 Map/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.dump
+*.backup
+*.sql.gz
 *.mp4
+*.log
+*.log.*
+
+# Local runtimes, dependencies and generated files
+.venv/
+.python/
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_tmp/
+node_modules/
+
+# Downloaded or generated model weights
+/model/ocr-base/
+*.pt
+*.pth
+*.safetensors
+*.onnx

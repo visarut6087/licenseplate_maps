@@ -30,7 +30,7 @@ Backend บันทึกภาพไว้ใน `results/` และซิง
 
 Vehicle Registration อ่านข้อมูลจาก PostgreSQL ผ่าน API และตรวจพบว่า `registered_by` ในฐานจริงรองรับ `NULL` แล้ว ตามรูปแบบที่ Backend ใช้บันทึกรายการจากเว็บโดยไม่ระบุรหัสผู้ใช้
 
-โค้ดล่าสุดของ Reports & Analytics ผ่านการทดสอบอ่าน PostgreSQL จริงโดยไม่ล็อกอิน ณ วันที่ตรวจยังไม่มีเหตุการณ์ `FINALIZED` สำหรับเทียบยอดรายงาน โปรเซส Backend ที่พอร์ต `8000` ยังตอบ `403 analytics_access_required` จากโค้ดรุ่นเดิม จึงต้องเริ่ม Backend ใหม่เพื่อใช้โค้ดล่าสุด
+ตรวจล่าสุดวันที่ 2 ธันวาคม 2569 หน้า Reports & Analytics เรียก API ได้ `200 OK` โดยไม่ล็อกอิน และพบเหตุการณ์ `FINALIZED` 80 รายการใน PostgreSQL ณ เวลาที่ตรวจ ส่วน Alerts & Watchlist มีตารางและสิทธิ์ครบแล้ว แต่ Backend ที่พอร์ต `8000` ยังตอบ `503 alerts_unavailable` จนกว่าจะเริ่มใหม่เพื่อโหลด `ALERTS_ENABLED=true`
 
 ## ฟังก์ชันและหน้าจอ
 
@@ -441,7 +441,9 @@ PostgreSQL `lpr.areas` เป็นแหล่งข้อมูลหลัก
 
 ### Alerts & Watchlist
 
-หน้า Alerts & Watchlist รองรับตัวกรองระดับและสถานะ ดูหลักฐาน และบันทึกการดำเนินการกับรายการแจ้งเตือน เซิร์ฟเวอร์จริงยังไม่มีตารางของโมดูลนี้ จึงต้องตรวจและอนุมัติ [alerts-watchlist.sql](docker/postgres/alerts-watchlist.sql) ก่อนเปิด `ALERTS_ENABLED=true` ฐานที่เคยรันสคริปต์รุ่นก่อนแล้วให้ผู้ดูแลรัน `ALTER TABLE lpr.watchlists ALTER COLUMN created_by DROP NOT NULL, ALTER COLUMN updated_by DROP NOT NULL;` เพื่อรองรับรายการที่สร้างหรือแก้ไขจากเว็บโดยไม่มีรหัสผู้ใช้
+หน้า Alerts & Watchlist รองรับตัวกรองระดับและสถานะ ดูหลักฐาน และบันทึกการดำเนินการกับรายการแจ้งเตือน ฐาน `licenseplate` มีตาราง `lpr.watchlists`, `lpr.alert_events` และ `lpr.alert_actions` พร้อมสิทธิ์ของ `lpr_backend` แล้ว การทดสอบอ่าน API ด้วยการตั้งค่าใหม่ได้ `200 OK` และยังไม่มีรายการ ณ เวลาที่ทดสอบ
+
+หลังตั้ง `ALERTS_ENABLED=true` ใน `.env` ให้เริ่ม Backend ใหม่ แล้วเปิด [หน้ารายการแจ้งเตือน](http://127.0.0.1:5173/alerts.html) สำหรับฐานใหม่ ให้ผู้ดูแลรัน [alerts-watchlist.sql](docker/postgres/alerts-watchlist.sql) ก่อนเปิดโมดูล ฐานที่ใช้สคริปต์รุ่นที่บังคับรหัสผู้สร้างและผู้แก้ไข ให้ผู้ดูแลรัน `ALTER TABLE lpr.watchlists ALTER COLUMN created_by DROP NOT NULL, ALTER COLUMN updated_by DROP NOT NULL;` เพื่อรองรับรายการจากเว็บ
 
 ใช้ `.env` ที่รากโปรเจกต์เป็นไฟล์ตั้งค่าของ Backend หากยังไม่มีไฟล์ ให้สร้างตามตัวอย่างด้านล่าง ค่า environment ของกระบวนการ Backend มีลำดับสูงกว่าไฟล์นี้ เริ่ม Backend ใหม่เมื่อเปลี่ยนค่า เปิด `VEHICLE_API_ENABLED` เพื่อค้นทะเบียนผ่าน Central ใช้ `VEHICLE_API_AUTH_TYPE=none` หากเครือข่ายที่รัน Backend เรียก `VP_CHK` ได้โดยไม่ส่ง Credential สำหรับการเปิดไฟล์ ให้ตั้งวิธี Authentication ที่ Central ยืนยันกับ Credential สิทธิ์อ่าน
 
@@ -580,6 +582,12 @@ Auto ตั้งเป้า 24 FPS สำหรับช่องเดีย�
 หน้าแผนที่ใช้ Leaflet 1.9.4 และโหลดภาพพื้นหลังจาก OpenStreetMap ตามพื้นที่ที่เปิดดู การแก้ไขและกรอกพิกัดยังใช้ได้เมื่อโหลดภาพพื้นหลังไม่ได้ ส่วนการค้นหาสถานที่ต้องติดต่อ Photon หากใช้ tile provider อื่น ให้กำหนด `<meta name="tile-url" content="…">` ใน `cameras.html` และปรับเครดิตให้ตรงกับผู้ให้บริการ [นโยบายการใช้ tile ของ OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/)
 
 API รายการกล้องส่งเฉพาะข้อมูลกำกับและรหัสแหล่งภาพ บริการเริ่มต้นฟังบน localhost หากเปิดให้เข้าถึงจากเครื่องอื่น ต้องจัดการการยืนยันตัวตนและสิทธิ์เข้าถึงก่อน
+
+## ไฟล์ในเครื่องและ Git
+
+`.gitignore` กันค่าตั้งใน `.env` และไฟล์ TLS ออกจาก Git พร้อมข้อมูลที่ระบบสร้างใน `results/`, `uploads/`, `camera-configs/` และ `Map/` รวมถึงฐานข้อมูลและไฟล์สำรองภายในเครื่อง น้ำหนักโมเดลที่ Git ติดตามอยู่แล้วใช้ตามเดิม ส่วนไฟล์น้ำหนักที่ดาวน์โหลดหรือสร้างเพิ่มจะถูก ignore
+
+ถ้าเปลี่ยน `RESULTS_DIR`, `CAMERA_CONFIGS_DIR` หรือ `MAP_DIR` ไปเป็นชื่อโฟลเดอร์อื่นภายในโปรเจกต์ ให้ตรวจพาธนั้นด้วย `git check-ignore -- <path>` ก่อน stage ไฟล์
 
 ## ทดสอบ
 
