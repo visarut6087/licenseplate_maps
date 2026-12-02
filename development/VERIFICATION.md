@@ -2,7 +2,7 @@
 
 ## ระบบและโมเดล
 
-- ชุดทดสอบ `backend/tests/test_system.py` ผ่าน 5 รายการ: REST API / จำกัด path, การจับคู่ภาพกับ JSON, ลำดับ CSV หลัง restart, ลำดับ detect → classify ภาพเต็ม → crop → OCR, และอ่าน MP4 จริงผ่าน capture worker (ใช้ stub OCR ใน test)
+- ชุดทดสอบ `development/tests/backend/test_system.py` ผ่าน 5 รายการ: REST API / จำกัด path, การจับคู่ภาพกับ JSON, ลำดับ CSV หลัง restart, ลำดับ detect → classify ภาพเต็ม → crop → OCR, และอ่าน MP4 จริงผ่าน capture worker (ใช้ stub OCR ใน test)
 - โหลด `model/classify/best.pt` จริงและรัน MobileNetV3 ด้วยภาพว่างได้ โดยใช้ head แบบ Dropout → Linear ตาม checkpoint
 - โหลด `model/weights/detector.pt` จริงและรัน YOLO ด้วยภาพว่างได้
 - โหลด processor/tokenizer จาก `model/ocr` ได้ โดย override `extra_special_tokens` ให้เข้ากับ Transformers 4.x โดยไม่แก้ไฟล์โมเดลต้นฉบับ

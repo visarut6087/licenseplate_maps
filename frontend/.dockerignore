@@ -1,0 +1,14 @@
+**
+!/*.html
+!/*.css
+!/*.js
+!/server.mjs
+!/vehicle-registry/
+!/vehicle-registry/*.html
+!/vehicle-registry/*.css
+!/vehicle-registry/*.js
+!/vendor/
+!/vendor/leaflet/
+!/vendor/leaflet/LICENSE
+!/vendor/leaflet/*.css
+!/vendor/leaflet/*.js

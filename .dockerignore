@@ -1,11 +1,7 @@
 **
 !backend/
 !backend/**
-backend/tests/
 **/__pycache__/
-!frontend/
-!frontend/**
-frontend/tests/
 !model/
 !model/weights/
 !model/weights/detector.pt

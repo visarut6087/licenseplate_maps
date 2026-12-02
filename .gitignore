@@ -1,7 +1,7 @@
 # Local configuration, credentials and certificates
 .env
 .env.*
-!.env.example
+!/.env.example
 .docker-secrets/
 *.pem
 *.key
@@ -25,8 +25,13 @@ Map/
 *.backup
 *.sql.gz
 *.mp4
+/development/videos/
 *.log
 *.log.*
+
+# Local deployment bundles and data prepared for migration
+/dist/
+/migration-data/
 
 # Local runtimes, dependencies and generated files
 .venv/

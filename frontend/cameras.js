@@ -238,7 +238,7 @@ function confirmAction(title, message, label) {
 }
 
 function formValues() {
-  const names = edit?.id ? fields : [...fields, ...loginFields];
+  const names = [...fields, ...loginFields];
   return Object.fromEntries(names.map((name) => [name, form.elements[name].value]));
 }
 
@@ -254,9 +254,13 @@ async function openEditor(camera) {
   $('toggle-roster').disabled = true;
   edit = { id: camera?.id || null, needsPin: !camera || camera.configured, initial: null, trigger: document.activeElement };
   $('editor-title').textContent = camera ? 'แก้ไขข้อมูลกล้อง' : 'เพิ่มกล้อง IP';
-  $('camera-login').hidden = $('camera-login').disabled = Boolean(camera);
+  $('camera-login').hidden = $('camera-login').disabled = false;
+  $('camera-login-help').hidden = !camera;
   $('legacy-source').hidden = !camera || camera.configured;
-  for (const name of loginFields) form.elements[name].value = '';
+  for (const name of loginFields) {
+    form.elements[name].value = '';
+    form.elements[name].required = !camera;
+  }
   for (const name of ['location_label', 'latitude', 'longitude']) form.elements[name].required = edit.needsPin;
   $('coordinate-help').textContent = edit.needsPin
     ? 'ปักหมุดบนแผนที่ หรือกรอกพิกัดทั้งสองช่อง'
@@ -348,15 +352,17 @@ form.addEventListener('submit', async (event) => {
     form.elements.name.focus();
     return;
   }
-  if (!edit.id) {
+  const savingConnection = !edit.id || loginFields.some(name => values[name]);
+  if (savingConnection) {
     const url = URL.parse(values.url.trim());
     if (!url?.hostname || url.username || url.password || url.hash || !/^(rtsps?|https?):\/\//i.test(values.url.trim())) {
       editorError('กรอก URL กล้องแบบ RTSP, RTSPS, HTTP หรือ HTTPS และใส่ชื่อผู้ใช้กับรหัสผ่านแยกช่อง');
       form.elements.url.focus();
       return;
     }
-    if (!values.username.trim() || !values.location_label.trim()) {
-      editorError('กรุณากรอกชื่อผู้ใช้และชื่อตำแหน่งที่ตั้ง');
+    if (!values.username.trim() || !values.password || !values.location_label.trim()
+        || !values.latitude || !values.longitude) {
+      editorError('กรุณากรอกชื่อผู้ใช้ รหัสผ่าน ชื่อตำแหน่งที่ตั้ง และพิกัดกล้อง');
       return;
     }
   }
@@ -372,9 +378,13 @@ form.addEventListener('submit', async (event) => {
     }
   }
   const payload = Object.fromEntries(changed.map((name) => [name, values[name].trim() || null]));
-  if (!edit.id) Object.assign(payload, {
-    url: values.url.trim(), username: values.username.trim(), password: values.password,
-  });
+  if (savingConnection) {
+    const connection = { url: values.url.trim(), username: values.username.trim(), password: values.password };
+    if (edit.id) {
+      delete payload.source_id;
+      payload.connection = connection;
+    } else Object.assign(payload, connection);
+  }
   for (const key of ['latitude', 'longitude']) {
     if (key in payload && payload[key] !== null) payload[key] = Number(payload[key]);
   }

@@ -1,0 +1,28 @@
+# Production overlay for the existing external PostgreSQL and File Storage services.
+services:
+  backend:
+    environment:
+      DB_ENGINE: postgresql
+      DB_SSLMODE: verify-full
+      DB_SSLROOTCERT: /run/licenseplate/postgres-ca.pem
+      LOG_IMAGE_UPLOADS_CA_FILE: /run/licenseplate/storage-ca.pem
+      CAMERA_CREDENTIAL_KEY_FILE: /run/licenseplate/camera.key
+    volumes:
+      - type: bind
+        source: ${LPR_POSTGRES_CA_FILE:?Set LPR_POSTGRES_CA_FILE}
+        target: /run/licenseplate/postgres-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LPR_STORAGE_CA_FILE:?Set LPR_STORAGE_CA_FILE}
+        target: /run/licenseplate/storage-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LPR_CAMERA_KEY_FILE:?Set LPR_CAMERA_KEY_FILE}
+        target: /run/licenseplate/camera.key
+        read_only: true
+        bind:
+          create_host_path: false

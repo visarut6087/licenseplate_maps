@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 from contextlib import asynccontextmanager
 from ipaddress import ip_address
@@ -95,7 +96,8 @@ app.include_router(vehicle_registry_router)
 async def local_access(request: Request, call_next):
     # Only the local browser and the deployment proxy may reach this backend.
     try:
-        loopback = request.client is not None and ip_address(request.client.host).is_loopback
+        loopback = (bool(os.getenv('LPR_API_SOCKET')) if request.client is None
+                    else ip_address(request.client.host).is_loopback)
     except ValueError:
         loopback = False
     host = request.headers.get('host', '')

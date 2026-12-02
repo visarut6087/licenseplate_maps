@@ -75,6 +75,18 @@ class CameraSetup(CameraFields):
     longitude: Longitude
 
 
+class CameraConnection(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+    url: str = Field(min_length=1, max_length=2048)
+    username: str = Field(min_length=1, max_length=256)
+    password: SecretStr = Field(min_length=1, max_length=512)
+
+
+class CameraEdit(CameraPatch):
+    connection: CameraConnection | None = None
+
+
 class Page(BaseModel):
     items: list[Camera]
     total: int
@@ -195,7 +207,8 @@ class Registry:
                     camera = CameraFields.model_validate(fields | changes)
                 except ValidationError:
                     raise HTTPException(422, 'Check the camera name and provide both coordinates or neither.') from None
-                config = self.configs.read(camera_id) if previous else connection
+                previous_config = self.configs.read(camera_id) if previous else None
+                config = connection if connection is not None else previous_config
                 if config and (not camera.location_label or camera.latitude is None):
                     raise HTTPException(422, 'A configured camera requires a location name and pin.')
                 if config and previous and camera.source_id != previous['source_id']:
@@ -227,8 +240,8 @@ class Registry:
                     try:
                         db.commit()
                     except sqlite3.Error:
-                        if previous:
-                            self.configs.write(camera_id, config)
+                        if previous_config:
+                            self.configs.write(camera_id, previous_config)
                         else:
                             self.configs.path(camera_id).unlink(missing_ok=True)
                         raise
@@ -242,18 +255,21 @@ class Registry:
         sources = self.camera_sources()
         return [self.present(row, sources) for row in rows if self.configs.path(row['id']).is_file()]
 
-    def setup(self, body):
+    def encrypted_connection(self, body):
         try:
             uri = stream_uri(body.url, body.username, body.password.get_secret_value())
         except ValueError:
             raise HTTPException(422, 'Use a valid camera URL and enter login details separately.') from None
         parts = urlsplit(body.url)
-        connection = {
-            'endpoint': f'{parts.scheme}://{parts.netloc}',
-            'encrypted_connection': self.configs.protect(uri),
-        }
+        try:
+            encrypted = self.configs.protect(uri)
+        except OSError:
+            raise HTTPException(503, 'Camera credential storage is not configured or unavailable.') from None
+        return {'endpoint': f'{parts.scheme}://{parts.netloc}', 'encrypted_connection': encrypted}
+
+    def setup(self, body):
         fields = CameraFields.model_validate(body.model_dump(include=set(CameraFields.model_fields)))
-        camera = self.save(fields, connection=connection)
+        camera = self.save(fields, connection=self.encrypted_connection(body))
         try:
             return self.start(camera.id)
         except HTTPException:
@@ -272,7 +288,7 @@ class Registry:
                     raise HTTPException(404, 'Camera connection settings were not found.')
                 uri = self.configs.reveal(config)
             except (KeyError, ValueError, OSError):
-                raise HTTPException(503, 'Camera settings could not be opened by this Windows account.') from None
+                raise HTTPException(503, 'Camera settings could not be opened. Re-enter the connection details if moved from another host.') from None
             try:
                 source = self.manager.add(camera.name, uri, 'camera')
             except ValueError:
@@ -335,8 +351,11 @@ def get_camera(request: Request, camera_id: SourceID):
 
 
 @router.patch('/{camera_id}', response_model=Camera)
-def edit_camera(request: Request, camera_id: SourceID, body: CameraPatch):
-    return request.app.state.camera_registry.save(body, camera_id)
+def edit_camera(request: Request, camera_id: SourceID, body: CameraEdit):
+    registry = request.app.state.camera_registry
+    fields = CameraPatch.model_validate(body.model_dump(exclude_unset=True, exclude={'connection'}))
+    connection = registry.encrypted_connection(body.connection) if body.connection else None
+    return registry.save(fields, camera_id, connection=connection)
 
 
 @router.delete('/{camera_id}', status_code=204)

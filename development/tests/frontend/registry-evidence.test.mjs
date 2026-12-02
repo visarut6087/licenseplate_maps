@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { registryEvidence } from '../vehicle-registry/api.js';
+import { registryEvidence } from '../../../frontend/vehicle-registry/api.js';
 
 test('the older backend fallback requests the same event and crop', async (t) => {
   const requests = [];

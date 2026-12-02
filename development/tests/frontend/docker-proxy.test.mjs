@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rmdir } from 'node:fs/promises';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { createFrontendServer } from '../server.mjs';
+import { createFrontendServer } from '../../../frontend/server.mjs';
 
 async function listen(server, context) {
   server.listen(0, '127.0.0.1');
@@ -39,4 +43,19 @@ test('standalone frontend keeps the existing separate API behavior', async (cont
   const origin = `http://127.0.0.1:${port}`;
   assert.doesNotMatch(await (await fetch(origin + '/video.html')).text(), /plate-api-origin/);
   assert.equal((await fetch(origin + '/api/health')).status, 404);
+});
+
+test('container frontend forwards API over a local socket', async (context) => {
+  const directory = process.platform === 'win32' ? null : await mkdtemp(path.join(tmpdir(), 'lpr-'));
+  const socket = directory ? path.join(directory, 'api.sock') : '\\\\.\\pipe\\lpr-' + randomUUID();
+  const backend = http.createServer((request, response) => response.end(request.url));
+  backend.listen(socket);
+  await once(backend, 'listening');
+  context.after(async () => {
+    await new Promise(resolve => backend.close(resolve));
+    if (directory) await rmdir(directory);
+  });
+  const port = await listen(createFrontendServer({ backendSocket: socket }), context);
+  const response = await fetch(`http://127.0.0.1:${port}/api/health`);
+  assert.equal(await response.text(), '/api/health');
 });

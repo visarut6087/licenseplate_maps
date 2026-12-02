@@ -14,6 +14,7 @@ services:
       CAMERA_CONFIGS_DIR: /data/camera-configs
       MAP_DIR: /data/Map
       HF_HOME: /data/huggingface
+      LPR_API_SOCKET: /run/lpr/api.sock
     volumes:
       - results:/data/results
       - uploads:/data/uploads
@@ -21,10 +22,9 @@ services:
       - map_data:/data/Map
       - huggingface:/data/huggingface
       - ocr_base:/app/model/ocr-base
-    ports:
-      - "127.0.0.1:${LPR_HTTP_PORT:-5173}:5173"
+      - api_socket:/run/lpr
     healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=3).close()"]
+      test: ["CMD", "python", "-c", "import httpx; c=httpx.Client(transport=httpx.HTTPTransport(uds='/run/lpr/api.sock'),timeout=3); r=c.get('http://localhost/api/health'); r.raise_for_status(); raise SystemExit(r.json()['status'] != 'ok')"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -39,13 +39,19 @@ services:
 
   frontend:
     build:
-      context: .
-      dockerfile: docker/frontend.Dockerfile
+      context: ./frontend
+      dockerfile: ../docker/frontend.Dockerfile
     image: licenseplate-maps-frontend:local
     init: true
-    network_mode: service:backend
     environment:
       LPR_CONTAINER_FRONTEND: "true"
+      LPR_API_SOCKET: /run/lpr/api.sock
+    volumes:
+      - api_socket:/run/lpr:ro
+    ports:
+      - "127.0.0.1:${LPR_HTTP_PORT:-5173}:5173"
+    networks:
+      - web
     depends_on:
       backend:
         condition: service_healthy
@@ -101,6 +107,7 @@ services:
 networks:
   database:
     internal: true
+  web:
 
 secrets:
   postgres_password:
@@ -114,3 +121,4 @@ volumes:
   huggingface:
   ocr_base:
   pgdata:
+  api_socket:

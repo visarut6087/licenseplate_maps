@@ -67,7 +67,8 @@ Dashboard และ Central Integration แสดงสถานะ **Coming Soo
 | `backend/camera_registry.py`, `backend/camera_configs.py` | ทะเบียนกล้อง เชื่อมทะเบียนกับแหล่งภาพ และเก็บข้อมูลเชื่อมต่อแบบเข้ารหัส |
 | `frontend/app.js`, `frontend/live-grid.js` | หน้า Streaming/MP4 งานค้นและแสดงหลักฐาน พร้อมตัวจัดการ Grid ภาพสด |
 | `frontend/cameras.js`, `frontend/sidebar.js` | หน้าแผนที่และระบบนำทางร่วมกัน |
-| `model/`, `backend/tests/` | ไฟล์โมเดลและชุดทดสอบ |
+| `model/` | Detector, Classifier, class map และ OCR ที่ Backend โหลด |
+| `development/` | ชุดทดสอบ Backend/Frontend, วิดีโอทดสอบ และผลเทรนโมเดลรุ่นก่อน |
 
 ## เริ่มใช้งานบน Windows
 
@@ -291,19 +292,62 @@ Backend รับคำขอจากเครื่องที่รันร
 
 ### Docker Compose บน Linux
 
-ใช้ Docker Engine กับ Compose v2.30 ขึ้นไป และส่งไฟล์โมเดล `model/weights/detector.pt`, `model/classify/classify.pt`, `model/classify/class_map.json` และ `model/ocr/` ไปพร้อมโปรเจกต์ Backend ติดตั้ง PyTorch แบบ CPU เป็นค่าเริ่มต้น และอ่านค่าของบริการภายนอกจาก `.env` ตอนรัน
+ใช้ Docker Engine และ Compose v2.30 ขึ้นไป Frontend ให้บริการ HTML/CSS/JS และรับคำขอที่พอร์ต loopback ของเซิร์ฟเวอร์ Backend มีเฉพาะ Unix socket ใน volume ภายในที่ Frontend ใช้ส่งต่อ `/api/*` คอนเทนเนอร์ทั้งสองมีเครือข่ายแยกกัน และ Backend เป็นบริการเดียวที่อ่าน `.env` และไฟล์ TLS ของระบบภายนอก
 
-```sh
-docker compose build
-docker compose run --rm --no-deps backend python -m backend.download_models --base-only
-docker compose up -d --wait
-docker compose ps
-curl -fsS http://127.0.0.1:5173/api/health
-```
+โค้ดชุด Docker อยู่ที่ branch `v.4` การ clone จาก Git ต้องเตรียม `model/classify/classify.pt` เพิ่มก่อน build หรือใช้ชุด deploy ที่สร้างจากเครื่องต้นทางซึ่งมีไฟล์นี้แล้ว
 
-เปิด `http://127.0.0.1:5173/` บนเซิร์ฟเวอร์ หรือใช้ SSH tunnel จากเครื่องที่ใช้งานเว็บด้วย `ssh -N -L 5173:127.0.0.1:5173 user@server` แล้วเปิด URL เดียวกัน หากพอร์ตชนให้ตั้ง `LPR_HTTP_PORT` และปรับพอร์ตฝั่งเซิร์ฟเวอร์ใน tunnel ตามนั้น Docker ประกาศพอร์ตหน้าเว็บบน loopback และให้หน้าเว็บเรียก API ผ่าน origin เดียวกัน ฐานข้อมูล SQLite, ผลและภาพหลักฐาน, ไฟล์ MP4, การตั้งค่ากล้อง และโมเดล OCR ใช้ Docker volumes สำหรับเก็บข้ามการสร้าง container ใหม่
+| กลุ่มไฟล์ | วิธีจัดการตอนย้าย |
+|---|---|
+| `backend/`, `frontend/`, `docker/`, `compose*.yaml` | ซอร์สบริการ, Dockerfiles, ตัวช่วย TLS และ SQL สำหรับผู้ดูแลฐานข้อมูล อยู่ในชุด deploy |
+| `model/weights/detector.pt`, `model/classify/classify.pt`, `model/classify/class_map.json`, `model/ocr/` | โมเดลที่ใช้จริงถูกบรรจุในอิมเมจ Backend ตัวสร้างชุด deploy จะตรวจว่า `classify.pt` ที่เก็บในเครื่องมีอยู่ |
+| `model/ocr-base/`, Hugging Face cache | ใช้ volume และดาวน์โหลด Base Model บนเซิร์ฟเวอร์ หรือกู้จากชุดสำรองที่เตรียมไว้ |
+| `results/`, `uploads/`, `camera-configs/`, `Map/` | ข้อมูล runtime แยกจากชุด deploy สำรองเฉพาะข้อมูลที่ต้องย้ายและเก็บใน volumes ของ Backend |
+| `.env`, CA ของ PostgreSQL/Storage, คีย์เข้ารหัสกล้อง | ส่งเข้าเครื่องปลายทางแยกจากชุด deploy ค่าในไฟล์ `.env.example` เป็นตัวอย่าง |
+| `development/tests/`, `development/videos/`, `development/model-classify/`, `development/VERIFICATION.md` | ชุดทดสอบ วิดีโอ และเอกสารหรือโมเดลรุ่นก่อน เก็บแยกจาก build context |
+| `setup*.ps1`, `start-*.ps1`, `startup-common.ps1`, `.venv/`, `.python/` | ใช้กับการติดตั้งและรันแบบตรง โฟลเดอร์ Python ในเครื่องไม่ต้องส่งขึ้น Linux |
 
-บนเซิร์ฟเวอร์ NVIDIA ที่ติดตั้งไดรเวอร์และ NVIDIA Container Toolkit แล้ว ใช้ `docker compose -f compose.yaml -f compose.gpu.yaml` แทน `docker compose` เพื่อ build และรัน PyTorch CUDA 12.8
+1. จาก checkout บนเครื่องต้นทาง สร้างชุด deploy แล้วส่งไปเซิร์ฟเวอร์ SSH โดยแทน `user@server` ด้วยปลายทางจริง
+
+   ```powershell
+   .\.venv\Scripts\python.exe docker/package-production.py
+   Get-FileHash dist/licenseplate-maps-production.tar.gz -Algorithm SHA256
+   scp dist/licenseplate-maps-production.tar.gz user@server:~/
+   ```
+
+2. บน Linux สร้างไดเรกทอรีของบริการ แตกไฟล์ และเตรียมค่าตั้ง
+
+   ```sh
+   mkdir -p "$HOME/licenseplate-maps"
+   tar -xzf "$HOME/licenseplate-maps-production.tar.gz" -C "$HOME/licenseplate-maps"
+   cd "$HOME/licenseplate-maps"
+   umask 077
+   test -f .env || cp .env.example .env
+   mkdir -p .docker-secrets
+   test -f .docker-secrets/camera.key || openssl rand -out .docker-secrets/camera.key 32
+   sudo chown 10001:10001 .docker-secrets/camera.key
+   sudo chmod 0400 .docker-secrets/camera.key
+   ```
+
+   ใส่ค่าฐานและ File Storage API เดิมใน `.env` วาง CA ทั้งสองไฟล์ตามพาธในตัวอย่าง และกำหนดสิทธิ์ให้ UID `10001` ของ Backend อ่านไฟล์ CA ได้ ใช้ชื่อ DNS หรือ IP ที่ตรงกับใบรับรอง PostgreSQL เมื่อใช้ `verify-full` เปิด `ALERTS_ENABLED=true` เมื่อมี schema และ grants ของโมดูลแล้ว หากย้ายจาก Linux เดิม ให้นำคีย์เข้ารหัสกล้องเดิมมาด้วยเพื่อเปิดข้อมูลที่เคยบันทึก
+
+3. สร้างอิมเมจ ตรวจการเข้าถึงฐานและ Storage จาก Backend แล้วเปิดทั้งสองบริการ
+
+   ```sh
+   docker compose -f compose.yaml -f compose.production.yaml config --quiet
+   docker compose -f compose.yaml -f compose.production.yaml build backend frontend
+   docker compose -f compose.yaml -f compose.production.yaml run --rm --no-deps backend python -m backend.postgres_preflight
+   docker compose -f compose.yaml -f compose.production.yaml run --rm --no-deps backend python -m backend.storage_api
+   docker compose -f compose.yaml -f compose.production.yaml run --rm --no-deps backend python -m backend.download_models --base-only
+   docker compose -f compose.yaml -f compose.production.yaml up -d --wait
+   docker compose -f compose.yaml -f compose.production.yaml ps
+   curl -fsS http://127.0.0.1:5173/api/health
+   ```
+
+เปิดผ่าน SSH tunnel ด้วย `ssh -N -L 5173:127.0.0.1:5173 user@server` แล้วเข้า `http://127.0.0.1:5173/` หากกำหนด `LPR_HTTP_PORT` ให้เปลี่ยนพอร์ตปลายทางของ tunnel ตามนั้น PyTorch ใช้ CPU เป็นค่าเริ่มต้น สำหรับเซิร์ฟเวอร์ NVIDIA ที่มี Container Toolkit ให้เพิ่ม `-f compose.gpu.yaml` ในคำสั่ง Compose
+
+หากนำข้อมูลเดิมไปด้วย ให้หยุด Backend ต้นทางก่อนสำรอง SQLite และคิวใน `results/` จากนั้นกู้ไปที่ volumes ที่ตรงกับ `results`, `uploads`, `camera_configs` และ `map_data` ก่อนเปิด Backend ปลายทาง ใช้สำเนาที่ตรงกับฐาน PostgreSQL และ File Storage เดิม ทดสอบกล้องจริงและ MP4 หนึ่งรายการก่อนสลับระบบ ตรวจว่าคิวหายค้าง ภาพ Full/Crop เปิดได้ และรายงานเห็นเหตุการณ์ใหม่
+
+ข้อมูลเชื่อมต่อกล้องที่เข้ารหัสด้วย Windows DPAPI เปิดได้จากบัญชี Windows ต้นทาง หลังนำทะเบียนกล้องไป Linux ให้เปิด **แก้ไขข้อมูลกล้อง** แล้วกรอก URL ชื่อผู้ใช้ และรหัสผ่านใหม่ในรายการเดิม วิธีนี้รักษา Camera ID และพิกัด จากนั้นเชื่อมต่อกล้องอีกครั้ง
 
 ### PostgreSQL 16 สำหรับตรวจความพร้อม
 
@@ -376,7 +420,7 @@ docker compose -f compose.yaml -f compose.postgres-tls.yaml up -d --no-deps post
     # In a separate terminal
     pwsh -NoProfile -File ./start-frontend.ps1
 
-การบันทึกและเปิดกล้องจากค่าที่เข้ารหัสใช้ Windows DPAPI ฟังก์ชันนี้จึงใช้ได้บน Windows ภายใต้บัญชีที่บันทึกไว้ ส่วนบน Linux ยังใช้ MP4 และ API กล้องชั่วคราวได้
+การติดตั้งบน Windows ใช้ DPAPI โดยค่าเริ่มต้น บน Linux ให้กำหนด `CAMERA_CREDENTIAL_KEY_FILE` เป็นพาธไฟล์คีย์ 32 ไบต์ หรือใช้ Compose production ที่ mount ไฟล์ให้ตามขั้นตอนด้านบน
 
 Backend เริ่มที่ 127.0.0.1:8000 ใช้ `UVICORN_PORT` เพื่อเปลี่ยนพอร์ต
 ตรวจการตอบสนองที่ /api/health บนพอร์ต backend และหน้าเว็บที่ http://127.0.0.1:5173/
@@ -566,7 +610,7 @@ Auto ตั้งเป้า 24 FPS สำหรับช่องเดีย�
 
 ข้อมูลทะเบียนอยู่ใน `cameras.sqlite3` ในไดเรกทอรี `RESULTS_DIR` เดียวกับผลตรวจ ระบบสร้างตารางและดัชนีให้ในการเรียก API ทะเบียนครั้งแรก สำรองไฟล์นี้ขณะปิด backend เพื่อเก็บข้อมูลกล้อง หากย้อนกลับโค้ด ให้เก็บไฟล์นี้ไว้สำหรับเปิดใช้ฟีเจอร์อีกครั้ง ฐานข้อมูลเหตุการณ์ `index.sqlite3` ใช้สคีมาเดิม
 
-กล้องใหม่มีไฟล์ `camera-configs/<camera-id>.json` ในโฟลเดอร์โปรเจกต์ ค่า URL เต็มและข้อมูลเข้าสู่ระบบเข้ารหัสด้วย Windows DPAPI และเปิดได้จากบัญชี Windows ที่บันทึกไว้ ไฟล์แสดงชื่อกล้อง ชื่อสถานที่ พิกัด และปลายทางแบบย่อ สำรองโฟลเดอร์นี้พร้อม `cameras.sqlite3` สามารถกำหนดโฟลเดอร์อื่นผ่าน `CAMERA_CONFIGS_DIR` ก่อนเริ่ม backend
+กล้องใหม่มีไฟล์ `camera-configs/<camera-id>.json` ค่า URL เต็มและข้อมูลเข้าสู่ระบบเข้ารหัสด้วย DPAPI บน Windows โดยค่าเริ่มต้น หรือ AES-256-GCM เมื่อกำหนด `CAMERA_CREDENTIAL_KEY_FILE` ไฟล์แสดงชื่อกล้อง ชื่อสถานที่ พิกัด และปลายทางแบบย่อ สำรองโฟลเดอร์นี้พร้อม `cameras.sqlite3` และสำรองคีย์ Linux แยกไว้ สามารถกำหนดโฟลเดอร์อื่นผ่าน `CAMERA_CONFIGS_DIR` ก่อนเริ่ม Backend
 
 | Method | Path | ใช้งาน |
 |---|---|---|
@@ -587,14 +631,18 @@ API รายการกล้องส่งเฉพาะข้อมูล�
 
 `.gitignore` กันค่าตั้งใน `.env` และไฟล์ TLS ออกจาก Git พร้อมข้อมูลที่ระบบสร้างใน `results/`, `uploads/`, `camera-configs/` และ `Map/` รวมถึงฐานข้อมูลและไฟล์สำรองภายในเครื่อง น้ำหนักโมเดลที่ Git ติดตามอยู่แล้วใช้ตามเดิม ส่วนไฟล์น้ำหนักที่ดาวน์โหลดหรือสร้างเพิ่มจะถูก ignore
 
+ชุดวิดีโอใน `development/videos/`, ชุด deploy ใน `dist/` และข้อมูลสำหรับย้ายที่พักไว้ใน `migration-data/` เก็บไว้ในเครื่อง หากตั้งค่าเครื่องใหม่ ให้ใช้ `.env.example` เป็นแบบฟอร์มสำหรับกรอกค่าเฉพาะเครื่อง
+
 ถ้าเปลี่ยน `RESULTS_DIR`, `CAMERA_CONFIGS_DIR` หรือ `MAP_DIR` ไปเป็นชื่อโฟลเดอร์อื่นภายในโปรเจกต์ ให้ตรวจพาธนั้นด้วย `git check-ignore -- <path>` ก่อน stage ไฟล์
 
 ## ทดสอบ
 
+บน Windows เปิด `start-backend.ps1` และ `start-frontend.ps1` คนละหน้าต่างเหมือนเดิม แล้วเข้า `http://127.0.0.1:5173/` วิดีโอทดสอบอยู่ใน `development/videos/` หากอัปเดตจากรุ่นก่อนแล้วพบว่า Python ยังไม่มี `cryptography` ให้ติดตั้งตาม `requirements.txt` ก่อนเริ่ม Backend ใหม่ การทดสอบจากเว็บใช้ PostgreSQL และ File Storage ตามค่าที่กำหนดใน `.env`
+
 ```powershell
 uv pip install --python .venv/Scripts/python.exe pytest httpx
-.venv/Scripts/python.exe -m pytest backend/tests -q --basetemp=.pytest_tmp
-node --test frontend/tests/*.test.mjs
+.venv/Scripts/python.exe -m pytest development/tests/backend -q --basetemp=.pytest_tmp
+node --test development/tests/frontend/*.test.mjs
 .venv/Scripts/python.exe -m backend.postgres_migration --dry-run --include-manifest
 .venv/Scripts/python.exe -m backend.integrity
 ```
@@ -602,6 +650,8 @@ node --test frontend/tests/*.test.mjs
 ผล regression วันที่ 1 ธันวาคม 2569 ผ่าน Backend **181 เทสต์** และ Frontend **5 เทสต์** ทดสอบหน้า Live Monitoring ใน Chrome ด้วยข้อมูลกล้องจำลอง ครอบคลุม 1–10 ช่อง การปรับตามขนาดหน้าจอ การเชื่อมต่อเมื่อเปิดหน้า และการเลือกกล้องใต้สตรีม การตรวจไฟล์ระยะไกลเป็นแบบเลือกเปิดด้วย `python -m backend.integrity --remote-limit 2` และดาวน์โหลดเฉพาะภาพที่บันทึกว่าอัปโหลดสำเร็จแล้วเพื่อตรวจขนาดและ SHA-256
 
 ผล regression หลังปรับการเข้าใช้รายงานวันที่ 2 ธันวาคม 2569 ผ่าน Backend **192 เทสต์** และ Frontend **5 เทสต์** ทดสอบเปิดรายงานและรายการเหตุการณ์โดยไม่ล็อกอินกับ PostgreSQL จริงแบบอ่านอย่างเดียว ส่วนการส่งออก CSV, XLSX และพิมพ์ใช้การจำลองการเขียน audit ในชุดทดสอบ
+
+ชุด Docker ผ่าน Backend **193 เทสต์** และ Frontend **6 เทสต์** ทดสอบเริ่มอิมเมจทั้งสอง ติดต่อ API ผ่าน Unix socket และโหลด Detector กับ Classifier ในอิมเมจ Backend แล้ว การตรวจ PostgreSQL ผ่าน TLS และการอ่านสถานะแอปใน File Storage API จาก Docker ผ่าน ส่วนการทดสอบกล้องและ OCR ครบวงจรบนเซิร์ฟเวอร์ปลายทางยังรอดำเนินการ
 
 ชุดทดสอบเฉพาะ Vehicle Registration และ Area Access หลังปรับการบันทึกจากเว็บผ่าน **13 เทสต์** และ Frontend ผ่าน **5 เทสต์** การสร้างรายการในชุดทดสอบใช้ฐานข้อมูลจำลอง
 

@@ -10,12 +10,12 @@ const types = new Map([
   ['.css', 'text/css; charset=utf-8'],
 ]);
 
-function proxyApi(request, response, backendPort) {
+function proxyApi(request, response, upstreamAddress) {
   const headers = { ...request.headers };
   for (const name of ['connection', 'upgrade', 'proxy-connection', 'forwarded', ...Object.keys(headers)
     .filter(name => name.startsWith('x-forwarded-'))]) delete headers[name];
   const upstream = http.request({
-    hostname: '127.0.0.1', port: backendPort, method: request.method, path: request.url, headers,
+    ...upstreamAddress, method: request.method, path: request.url, headers,
   }, (result) => {
     const resultHeaders = { ...result.headers };
     for (const name of ['connection', 'transfer-encoding', 'keep-alive']) delete resultHeaders[name];
@@ -32,7 +32,9 @@ function proxyApi(request, response, backendPort) {
   request.pipe(upstream);
 }
 
-export function createFrontendServer({ backendPort = null } = {}) {
+export function createFrontendServer({ backendPort = null, backendSocket = null } = {}) {
+  const upstream = backendSocket ? { socketPath: backendSocket }
+    : backendPort ? { hostname: '127.0.0.1', port: backendPort } : null;
   return http.createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -43,8 +45,8 @@ export function createFrontendServer({ backendPort = null } = {}) {
         response.writeHead(403).end('Forbidden');
         return;
       }
-      if (backendPort && pathname.startsWith('/api/')) {
-        proxyApi(request, response, backendPort);
+      if (upstream && pathname.startsWith('/api/')) {
+        proxyApi(request, response, upstream);
         return;
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -64,7 +66,7 @@ export function createFrontendServer({ backendPort = null } = {}) {
         if (types.get(path.extname(file)) === type) {
           const info = await stat(file);
           if (info.isFile()) {
-            const sameOrigin = backendPort && path.extname(file) === '.html';
+            const sameOrigin = upstream && path.extname(file) === '.html';
             let body = request.method === 'HEAD' && !sameOrigin ? undefined : await readFile(file);
             if (sameOrigin) {
               body = Buffer.from(body.toString('utf8').replace(/<head\b[^>]*>/i,
@@ -87,7 +89,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
   const container = process.env.LPR_CONTAINER_FRONTEND === 'true';
   const host = container ? '0.0.0.0' : '127.0.0.1';
   const port = 5173;
-  const server = createFrontendServer({ backendPort: container ? 8000 : null });
+  const server = createFrontendServer({ backendSocket: container ? process.env.LPR_API_SOCKET : null });
   server.on('error', (error) => {
     console.error(`Frontend cannot start at http://${host}:${port}/ (${error.code || 'listen error'}).`);
     process.exitCode = 1;

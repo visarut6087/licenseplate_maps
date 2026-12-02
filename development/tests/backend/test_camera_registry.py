@@ -134,9 +134,16 @@ def test_registry_reads_sixteen_sources_without_starting_workers(isolated_app):
         assert all(not source.stop.is_set() for source in sources)
 
 
-@pytest.mark.skipif(os.name != 'nt', reason='Uses Windows DPAPI')
-def test_camera_setup_json_and_restart(isolated_app, monkeypatch, tmp_path):
+@pytest.mark.parametrize('server_key', [True, pytest.param(False, marks=pytest.mark.skipif(
+    os.name != 'nt', reason='Uses Windows DPAPI'))])
+def test_camera_setup_json_and_restart(isolated_app, monkeypatch, tmp_path, server_key):
     app, _ = isolated_app
+    if server_key:
+        key = tmp_path / 'camera.key'
+        key.write_bytes(os.urandom(32))
+        monkeypatch.setenv('CAMERA_CREDENTIAL_KEY_FILE', str(key))
+    else:
+        monkeypatch.delenv('CAMERA_CREDENTIAL_KEY_FILE', raising=False)
 
     def start_source(manager, name, uri, kind):
         source = add_source(app, name, kind)
@@ -164,6 +171,7 @@ def test_camera_setup_json_and_restart(isolated_app, monkeypatch, tmp_path):
         config = json.loads(raw)
         assert config['endpoint'] == 'rtsp://camera.invalid:554'
         assert config['location_label'] == 'Gate' and config['latitude'] == 13.75
+        assert config['encrypted_connection'].startswith('aes256gcm:') is server_key
         assert not any(secret in raw for secret in ('test-user', 'test/secret', 'private-value'))
         assert client.patch(camera_path, json={'latitude': None, 'longitude': None}).status_code == 422
         assert client.patch(camera_path, json={'location_label': 'Front gate'}).status_code == 200
@@ -175,8 +183,14 @@ def test_camera_setup_json_and_restart(isolated_app, monkeypatch, tmp_path):
     with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
         saved = client.get(f'{REGISTRY}/configured').json()
         assert len(saved) == 1 and saved[0]['id'] == camera['id'] and not saved[0]['source_present']
+        changed = client.patch(camera_path, json={'connection': {
+            'url': 'rtsp://camera.invalid:554/new', 'username': 'test-user', 'password': 'new-secret',
+        }})
+        assert changed.status_code == 200 and changed.json()['id'] == camera['id']
+        assert 'new-secret' not in changed.text and 'new-secret' not in path.read_text(encoding='utf-8')
         first = client.post(f'{camera_path}/start').json()
         second = client.post(f'{camera_path}/start').json()
         assert first['source_id'] != camera['source_id']
         assert first['source_id'] == second['source_id']
+        assert '/new' in app.state.manager.sources[first['source_id']].uri
         assert len(client.get('/api/sources').json()) == 1

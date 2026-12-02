@@ -327,7 +327,7 @@ def test_download_slot_is_held_until_the_stream_is_closed(config):
 
 
 def test_frontend_only_calls_local_api():
-    folder = Path(__file__).resolve().parents[2] / 'frontend' / 'vehicle-registry'
+    folder = Path(__file__).resolve().parents[3] / 'frontend' / 'vehicle-registry'
     scripts = ''.join(path.read_text(encoding='utf-8') for path in folder.glob('*.js'))
     assert '/api/vehicle-registry/' in scripts and "method: 'GET'" in scripts
     assert all(value not in scripts for value in (KEY, 'milcoor.rtarf.mi.th', 'VEHICLE_API_KEY',

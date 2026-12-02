@@ -14,11 +14,9 @@
 | ไฟล์ | หน้าที่ |
 |---|---|
 | `classify.pt` | **โมเดลท่ี backend โหลด** — ultralytics YOLO detect, 2 คลาส: `0 = Car license plate`, `1 = Motorcycle license plate` |
-| `model.pt` | (legacy) weight MobileNetV3-Small final epoch — backend ย่างไปใช `classify.pt` แล้ว |
-| `best.pt` | (legacy) weight MobileNetV3-Small ของ epoch ท่ี val ด่ีสุด — backend ย่างไปใช `classify.pt` แล้ว |
 | `class_map.json` | `{"0": "รถยนต", "1": "รถจักรยานยนต"}` แปล index ของ `classify.pt` เป็นภาษาไทย |
-| `metrics.json` | ประวัติการเทรน + test metrics |
-| `confusion_test.csv` | confusion matrix ชุด test |
+
+น้ำหนัก MobileNetV3 รุ่นก่อนและผลประเมิน `best.pt`, `model.pt`, `metrics.json` และ `confusion_test.csv` อยู่ใน `development/model-classify/`
 
 - คลาส: `0 = รถยนต`, `1 = รถจักรยานยนต`
 - train/valid/test crops มาจาก `dataset_vehicle/` (สร้างด้วย `scripts/build_vehicle_cls_dataset.py`)

@@ -1,4 +1,4 @@
-"""Project-local camera configuration files with Windows user-bound credentials."""
+"""Project-local camera configuration files with encrypted credentials."""
 
 import base64
 import ctypes as ct
@@ -8,6 +8,23 @@ from ctypes import wintypes
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit, urlunsplit
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+
+SERVER_FORMAT = 'aes256gcm:'
+CAMERA_CONTEXT = b'licenseplate-maps/camera/v1'
+
+
+def camera_cipher():
+    key_file = os.getenv('CAMERA_CREDENTIAL_KEY_FILE')
+    if not key_file:
+        raise OSError('Camera encryption key is not configured.')
+    key = Path(key_file).read_bytes()
+    if len(key) != 32:
+        raise OSError('Camera encryption key must contain exactly 32 bytes.')
+    return AESGCM(key)
 
 
 class Blob(ct.Structure):
@@ -74,8 +91,19 @@ class CameraConfigs:
 
     @staticmethod
     def protect(uri):
+        if os.getenv('CAMERA_CREDENTIAL_KEY_FILE') or os.name != 'nt':
+            nonce = os.urandom(12)
+            ciphertext = camera_cipher().encrypt(nonce, uri.encode('utf-8'), CAMERA_CONTEXT)
+            return SERVER_FORMAT + base64.b64encode(nonce + ciphertext).decode('ascii')
         return base64.b64encode(dpapi(uri.encode('utf-8'))).decode('ascii')
 
     @staticmethod
     def reveal(data):
-        return dpapi(base64.b64decode(data['encrypted_connection'], validate=True), decrypt=True).decode('utf-8')
+        encrypted = data['encrypted_connection']
+        if encrypted.startswith(SERVER_FORMAT):
+            payload = base64.b64decode(encrypted.removeprefix(SERVER_FORMAT), validate=True)
+            try:
+                return camera_cipher().decrypt(payload[:12], payload[12:], CAMERA_CONTEXT).decode('utf-8')
+            except InvalidTag as exc:
+                raise OSError('Camera credentials could not be decrypted.') from exc
+        return dpapi(base64.b64decode(encrypted, validate=True), decrypt=True).decode('utf-8')

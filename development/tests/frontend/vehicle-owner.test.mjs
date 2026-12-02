@@ -15,7 +15,7 @@ test('a visible event updates in place after a targeted retry', async () => {
       return [response];
     },
   });
-  const script = readFileSync(new URL('../vehicle-owner.js', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('../../../frontend/vehicle-owner.js', import.meta.url), 'utf8');
   const injected = script.replace("await import('./vehicle-registry/api.js')", 'globalThis');
   assert.notEqual(injected, script);
   vm.runInContext(injected, context);
