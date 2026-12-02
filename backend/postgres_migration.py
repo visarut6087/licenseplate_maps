@@ -104,6 +104,9 @@ def dry_run(root, *, include_manifest=False):
                       if 'postgres_outbox' in event_schema else set())
         local_history = ({row[0] for row in db.execute('SELECT event_id FROM postgres_local_history')}
                          if 'postgres_local_history' in event_schema else None)
+        expired_backups = (set(db.execute("""SELECT event_id, kind, local_path FROM local_image_queue
+            WHERE staging_pruned=1 AND status='COMPLETED'"""))
+                           if 'staging_pruned' in event_schema.get('local_image_queue', ()) else set())
         for conn in (cameras, db):
             if conn.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                 issues['sqlite_integrity_failure'] += 1
@@ -166,7 +169,10 @@ def dry_run(root, *, include_manifest=False):
                 relative = event.get(kind + '_image')
                 evidence[kind + '_references'] += bool(relative)
                 target = evidence_path(root, relative, '.jpg')
-                if target is None:
+                if target is None and (key, kind, relative) in expired_backups:
+                    evidence['expired_local_backups'] += 1
+                    entry['images'][kind] = {'status': 'LOCAL_BACKUP_EXPIRED'}
+                elif target is None:
                     issues[f'missing_{kind}_evidence'] += 1
                     entry['images'][kind] = {'status': 'MISSING_LOCAL_IMAGE'}
                 else:

@@ -10,6 +10,7 @@ def deployment_env():
 
 
 CAMERA_CONFIGS = Path(os.getenv('CAMERA_CONFIGS_DIR', ROOT / 'camera-configs')).resolve()
+MAP_DIR = (ROOT / (deployment_env().get('MAP_DIR') or 'Map')).resolve()
 os.environ.setdefault('HF_HOME', str(ROOT / '.cache' / 'huggingface'))
 MODEL = ROOT / 'model'
 RESULTS = Path(os.getenv('RESULTS_DIR', ROOT / 'results')).resolve()
@@ -24,7 +25,7 @@ CLASSIFY_CONF = float(os.getenv('CLASSIFY_CONF', '0.75'))
 VEHICLE_CONFIDENCE_THRESHOLD = 0.75
 PROVINCE_CONFIDENCE_THRESHOLD = 0.75
 CLASSIFY_PATCH_MARGIN = int(os.getenv('CLASSIFY_PATCH_MARGIN', '20'))
-INTERVAL = float(os.getenv('INFERENCE_INTERVAL', '0.23'))
+INTERVAL = float(os.getenv('INFERENCE_INTERVAL', '0.25'))
 COOLDOWN = float(os.getenv('PLATE_COOLDOWN', '15'))
 OCR_DISPLAY_THRESHOLD = float(os.getenv('OCR_DISPLAY_THRESHOLD', '0.75'))
 if not 0 <= OCR_DISPLAY_THRESHOLD <= 1:

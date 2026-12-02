@@ -13,15 +13,18 @@ from psycopg import Error, sql
 from psycopg_pool import ConnectionPool
 
 from .config import RESULTS
+from .alert_engine import record_event_alerts
 from .area_access import record_postgres_access
 from .history_csv import EMPTY_SCHEMA, bangkok_day, live_event_query
-from .image_storage import relative_object_path
+from .image_storage import StorageAPIError, UploadedImage, checked_jpeg, evidence_path, read_jpeg, relative_object_path
 from .postgres_import import (KEYS, ImportBlocked, consensus, registry_rows, required_import_grants,
                               text_ocr, timestamp, validated_event)
 from .postgres_preflight import connect_options, inspect
 from .storage import Storage
 
 log = logging.getLogger(__name__)
+EVIDENCE_RETENTION_DAYS = 15
+REGISTRY_METADATA_FIELDS = ('rg_owner', 'has_vehicle_image', 'has_license_file', 'has_tax_file')
 WRITABLE = {'capture_sources', 'registered_plates', 'plate_events', 'vehicle_event_registry',
             'event_images', 'ocr_attempts'}
 EVENTS = """
@@ -108,6 +111,9 @@ def projection(row):
     )} | dict(status=record['registration_status'], reason=registry.get('verification_reason'),
               position=registry.get('owner_position'), brand=registry.get('vehicle_brand'),
               model=registry.get('vehicle_model'), color=registry.get('vehicle_color'))
+    registry_metadata = record.pop('registry_metadata', None)
+    if record['registration_status'] == 'MATCHED' and isinstance(registry_metadata, dict):
+        record['registry'].update({key: registry_metadata.get(key) for key in REGISTRY_METADATA_FIELDS})
     for kind, image in images.items():
         record[kind + '_image'] = image.get('local_staging_path')
         record[kind + '_upload_status'] = image.get('upload_status')
@@ -158,6 +164,9 @@ def save_event(db, record, images, *, pending, camera=None, pending_lookup=None)
         upsert(db, 'registered_plates', registration, update=True,
                where=sql.SQL('EXCLUDED.last_checked_at >= target.last_checked_at'))
     event = validated_event(event_id, record, record['order'], event_time)
+    if registry['registry_status'] == 'MATCHED':
+        event['metadata'].obj['registry_metadata'] = {
+            key: record['registry'].get(key) for key in REGISTRY_METADATA_FIELDS}
     if pending:
         event.update(event_status='PENDING', consensus_status='PENDING', finalized_at=None)
         if pending_lookup:
@@ -235,6 +244,7 @@ class PostgresStorage(Storage):
                                    timeout=options['connect_timeout'] + 1)
         self.stop = Event()
         self.worker = Thread(target=self.run, name='postgresql-outbox', daemon=True)
+        self.retention_worker = Thread(target=self.run_retention, name='evidence-retention', daemon=True)
         try:
             self.pool.open()
             with self.pool.connection() as db:
@@ -248,6 +258,13 @@ class PostgresStorage(Storage):
                     grants.get('area_vehicle_registrations', (False, False))[0]
                     and all(grants.get('area_access_logs', (False, False)))
                     and dict(report['sequence_usage']).get('area_access_logs_access_log_id_seq', False))
+                self.alerts_available = (
+                    env.get('ALERTS_ENABLED', 'false').lower() == 'true'
+                    and grants.get('watchlists', (False, False))[0]
+                    and all(grants.get('alert_events', (False, False)))
+                    and grants.get('alert_actions', (False, False))[1]
+                    and all(dict(report['sequence_usage']).get(sequence, False) for sequence in
+                            ('alert_events_alert_id_seq', 'alert_actions_action_id_seq')))
             super().__init__(root)
             with closing(self.connect()) as local, local:
                 configure_event_outbox(local)
@@ -263,11 +280,15 @@ class PostgresStorage(Storage):
                           WHERE r.pending_payload IS NOT NULL AND NOT EXISTS (
                               SELECT 1 FROM postgres_local_history h WHERE h.event_id=r.event_id)""")
         self.worker.start()
+        if self.image_worker:
+            self.retention_worker.start()
 
     def close(self):
         self.stop.set()
         if self.worker.is_alive():
             self.worker.join()
+        if self.retention_worker.is_alive():
+            self.retention_worker.join()
         self.pool.close()
 
     def save_ocr_attempt(self, record, source):
@@ -304,7 +325,8 @@ class PostgresStorage(Storage):
     def revision(self):
         try:
             with self.pool.connection() as db:
-                return db.execute('SELECT COALESCE(MAX(event_no),0) FROM lpr.plate_events').fetchone()[0]
+                return db.execute("""SELECT COALESCE(MAX(event_no),0) FROM lpr.plate_events
+                    WHERE event_status='FINALIZED'""").fetchone()[0]
         except Error as error:
             raise HTTPException(503, 'postgresql_unavailable') from error
 
@@ -335,6 +357,54 @@ class PostgresStorage(Storage):
             except (OSError, sqlite3.Error, HTTPException):
                 log.warning('PostgreSQL outbox or CSV export is temporarily unavailable')
             self.stop.wait(1)
+
+    def run_retention(self):
+        while not self.stop.is_set():
+            try:
+                self.prune_staged_images()
+            except (OSError, sqlite3.Error):
+                log.warning('Local evidence retention is temporarily unavailable')
+            self.stop.wait(3600)
+
+    def remote_image_reference(self, event_id, kind):
+        with self.pool.connection() as db:
+            return db.execute("""SELECT storage_path, storage_file_id::text, file_size_bytes, sha256
+                FROM lpr.event_images WHERE event_id=%s AND image_type=%s
+                  AND upload_status='COMPLETED' AND storage_file_id IS NOT NULL""",
+                              (event_id, kind.upper())).fetchone()
+
+    def prune_staged_images(self):
+        try:
+            with self.pool.connection() as db:
+                expired = db.execute("""SELECT event_id, lower(image_type::text), local_staging_path,
+                    storage_file_id::text, file_size_bytes, sha256, storage_path
+                    FROM lpr.event_images WHERE upload_status='COMPLETED' AND storage_file_id IS NOT NULL
+                    AND uploaded_at <= now() - %s * interval '24 hours'""", (EVIDENCE_RETENTION_DAYS,)).fetchall()
+        except Error:
+            log.warning('Local evidence retention skipped because PostgreSQL is unavailable')
+            return
+        for event_id, kind, relative, file_id, size, digest, path in expired:
+            if self.stop.is_set():
+                break
+            with closing(self.connect()) as local, local:
+                matches = local.execute("""SELECT 1 FROM local_image_queue
+                    WHERE event_id=? AND kind=? AND local_path=? AND file_id=? AND file_size=? AND sha256=?
+                      AND status='COMPLETED' AND staging_pruned=0""",
+                                        (event_id, kind, relative, file_id, size, digest)).fetchone()
+                if not matches:
+                    continue
+                target = evidence_path(self.root, relative, '.jpg')
+                if target:
+                    try:
+                        checked_jpeg(read_jpeg(target), size, digest)
+                        self.image_worker.read_remote(UploadedImage(path, file_id), size, digest)
+                        target.unlink(missing_ok=True)
+                    except (OSError, ValueError, StorageAPIError):
+                        log.warning('Local evidence retention could not remove a staged image')
+                        continue
+                local.execute("""UPDATE local_image_queue SET staging_pruned=1, object_path=NULL
+                    WHERE event_id=? AND kind=? AND file_id=? AND status='COMPLETED'""",
+                              (event_id, kind, file_id))
 
     def process_one(self):
         with closing(self.connect()) as local:
@@ -376,16 +446,20 @@ class PostgresStorage(Storage):
                     attempt = json.loads(payload)
                     save_attempt(db, attempt, self.camera_for(attempt))
                 else:
-                    check_access = self.area_access_available and not pending and record.get('source_kind') == 'camera'
-                    if check_access:
-                        check_access = not db.execute("""SELECT 1 FROM lpr.plate_events
+                    check_camera_event = ((self.area_access_available or self.alerts_available)
+                                          and not pending and record.get('source_kind') == 'camera')
+                    if check_camera_event:
+                        check_camera_event = not db.execute("""SELECT 1 FROM lpr.plate_events
                             WHERE event_id=%s AND event_status='FINALIZED'""", (item_id,)).fetchone()
                     save_event(db, record, images, pending=pending, camera=self.camera_for(record),
                                pending_lookup=pending_lookup)
                     if not pending:
                         day = bangkok_day(record['detected_at'])
-                        if check_access:
+                        if check_camera_event and self.area_access_available:
                             record_postgres_access(db, record, timestamp(record['detected_at']))
+                        if check_camera_event and self.alerts_available:
+                            record_event_alerts(db, record, timestamp(record['detected_at']),
+                                                can_read_access=self.visitor_history_available)
         except (Error, OSError, sqlite3.Error, ValueError, ImportBlocked, TypeError, KeyError) as error:
             log.warning('PostgreSQL sync delayed (%s)', type(error).__name__)
             with closing(self.connect()) as local, local:
@@ -393,7 +467,11 @@ class PostgresStorage(Storage):
                               (time() + 5, *job, revision, revision))
             return True
         with closing(self.connect()) as local, local:
-            local.execute('DELETE FROM postgres_outbox WHERE kind=? AND item_id=? AND revision=?', (*job, revision))
+            removed = local.execute('DELETE FROM postgres_outbox WHERE kind=? AND item_id=? AND revision=?',
+                                    (*job, revision)).rowcount
+            if removed and kind == 'event':
+                local.execute("""UPDATE local_image_queue SET object_path=NULL
+                    WHERE event_id=? AND status='COMPLETED'""", (item_id,))
         if day:
             super().refresh_exports(day, event_id=item_id)
         return True

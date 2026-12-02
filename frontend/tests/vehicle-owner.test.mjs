@@ -54,4 +54,10 @@ test('a visible event updates in place after a targeted retry', async () => {
   await poll(record('PENDING'));
   assert.equal(requests.length, last);
   assert.equal(owners.status(event), 'พบทะเบียน');
+  const persisted = { ...event, registry_snapshot: { registration_status: 'MATCHED',
+    owner: { biog_name: 'Database owner' } } };
+  owners.watch('table', [persisted]);
+  await poll(record('PENDING'));
+  assert.equal(requests.length, last);
+  assert.equal(owners.owner(persisted).biog_name, 'Database owner');
 });

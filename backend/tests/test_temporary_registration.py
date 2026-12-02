@@ -36,8 +36,7 @@ def test_approval_uses_half_open_24_hours_from_approval():
     assert approved.effective_status(approved.valid_until + timedelta(hours=1)) == 'EXPIRED'
 
 
-def test_temporary_endpoints_use_postgres_without_web_identity(monkeypatch):
-    monkeypatch.setattr(temporary, 'deployment_env', lambda: {})
+def test_temporary_endpoints_use_postgres_without_web_identity():
     app = FastAPI()
     app.include_router(temporary.router)
     app.state.storage = SimpleNamespace(backend_name='sqlite')
@@ -45,10 +44,10 @@ def test_temporary_endpoints_use_postgres_without_web_identity(monkeypatch):
     with TestClient(app) as client:
         assert client.get('/temporary').json()['detail'] == 'temporary_registration_unavailable'
         assert client.get('/temporary/7').status_code == 503
-        assert client.post('/temporary', json=fixture_form()).json()['detail'] == 'temporary_registration_actor_not_configured'
+        assert client.post('/temporary', json=fixture_form()).json()['detail'] == 'temporary_registration_unavailable'
 
 
-def test_approval_audits_database_clock_and_configured_actor(monkeypatch):
+def test_approval_audits_database_clock_without_actor_id(monkeypatch):
     at = datetime(2026, 11, 27, tzinfo=timezone.utc)
     calls = []
     pending = dict(area_id=7, registered_by=2, approval_status='PENDING', plate_number='กข1234',
@@ -62,9 +61,59 @@ def test_approval_audits_database_clock_and_configured_actor(monkeypatch):
     monkeypatch.setattr(temporary, 'transaction', lambda *_, **__: nullcontext(SimpleNamespace(execute=execute)))
     app = FastAPI()
     app.include_router(temporary.router)
-    monkeypatch.setattr(temporary, 'deployment_env', lambda: {'TEMPORARY_REGISTRATION_ACTOR_ID': '2'})
     with TestClient(app) as client:
         assert client.post('/temporary/41/approve', json={'reason': 'checked'}).status_code == 200
     update = next(params for query, params in calls if query.lstrip().startswith('UPDATE'))
-    assert update == (2, at, at, at + timedelta(hours=24), at, 41)
+    assert update == (at, at, at + timedelta(hours=24), at, 41)
     assert 'INSERT INTO lpr.audit_logs' in calls[-1][0]
+    assert calls[-1][1][-1].obj == {'actor_source': 'WEB', 'reason': 'checked'}
+
+
+def test_create_visitor_without_configured_actor(monkeypatch):
+    class Cursor:
+        def execute(self, query, params):
+            if 'FROM lpr.areas' in query:
+                self.row = (1,)
+            elif 'INSERT INTO lpr.area_vehicle_registrations' in query:
+                assert 'registered_by' not in query
+                self.row = {'registration_id': 41, 'approval_status': 'PENDING'}
+            else:
+                self.row = None
+            return self
+
+        def fetchone(self):
+            return self.row
+
+    monkeypatch.setattr(temporary, 'transaction', lambda *_, **__: nullcontext(Cursor()))
+    app = FastAPI()
+    app.include_router(temporary.router)
+    with TestClient(app) as client:
+        result = client.post('/temporary', json=fixture_form())
+        assert result.status_code == 201 and result.json()['approval_status'] == 'PENDING'
+
+
+def test_area_map_saves_coordinates_and_returns_registration_area(monkeypatch, tmp_path):
+    queries = []
+    area = {'area_id': '7', 'area_name': 'Gate'}
+    pin = area | {'latitude': 13.75, 'longitude': 100.5}
+
+    def execute(query, params=None):
+        queries.append((query, params))
+        return SimpleNamespace(fetchone=lambda: area, fetchall=lambda: [area])
+
+    monkeypatch.setattr(temporary, 'MAP_DIR', tmp_path / 'Map')
+    monkeypatch.setattr(temporary, 'transaction', lambda *_, **__: nullcontext(SimpleNamespace(execute=execute)))
+    app = FastAPI()
+    app.include_router(temporary.router)
+    with TestClient(app) as client:
+        assert client.get('/temporary/area-map').json() == []
+        assert client.post('/temporary/area-map', json={'name': 'Gate', 'latitude': 91, 'longitude': 100.5}).status_code == 422
+        created = client.post('/temporary/area-map', json={'name': 'Gate', 'latitude': 13.75, 'longitude': 100.5})
+        assert created.status_code == 201 and created.json() == pin
+        moved = client.post('/temporary/area-map', json={'area_id': '7', 'latitude': 14, 'longitude': 100.5})
+        assert moved.status_code == 201
+        assert client.get('/temporary/area-map').json() == [pin | {'latitude': 14}]
+    assert (tmp_path / 'Map' / 'pins.sqlite3').is_file()
+    inserts = [params for query, params in queries if 'INSERT' in query]
+    assert len(inserts) == 1 and inserts[0][0].startswith('AREA-IP-') and inserts[0][1:] == ('Gate',)
+    assert all('latitude' not in query for query, _ in queries)

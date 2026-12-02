@@ -3,7 +3,8 @@ try { base = localStorage.getItem('plate_api_url') || base; } catch {}
 if (globalThis.document?.querySelector('meta[name="plate-api-origin"]')) base = globalThis.location.origin;
 
 const messages = {
-  temporary_registration_actor_not_configured: 'ยังไม่ได้ตั้งค่าผู้บันทึกรายการบนเซิร์ฟเวอร์',
+  map_storage_unavailable: 'บันทึกหรืออ่านไฟล์หมุดในโฟลเดอร์ Map ไม่ได้',
+  temporary_registration_schema_update_required: 'ฐานข้อมูลยังต้องอัปเดตเพื่อรองรับการบันทึกจากเว็บ',
   temporary_registration_area_inactive: 'พื้นที่นี้ไม่ได้เปิดรับลงทะเบียน',
   temporary_registration_permissions_unavailable: 'บัญชีฐานข้อมูลยังไม่มีสิทธิ์ใช้งานทะเบียนผู้มาติดต่อ',
   temporary_registration_unavailable: 'ระบบทะเบียนผู้มาติดต่อยังไม่พร้อม',

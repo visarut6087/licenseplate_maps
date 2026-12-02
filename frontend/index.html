@@ -25,13 +25,13 @@
     <section class="panel sources-panel" aria-labelledby="source-heading">
       <div class="panel-head"><div><h2 id="source-heading">ภาพจากกล้อง</h2><span id="source-count" class="badge">0 แหล่งภาพ</span></div></div>
       <div class="live-toolbar">
-        <div class="live-layout" role="group" aria-label="เลย์เอาต์กล้อง">
-          <button class="secondary" type="button" data-layout="1" aria-label="1 กล้อง">1 × 1</button>
-          <button class="secondary" type="button" data-layout="4" aria-label="4 กล้อง">2 × 2</button>
-          <button class="secondary" type="button" data-layout="9" aria-label="9 กล้อง">3 × 3</button>
-          <button class="secondary" type="button" data-layout="16" aria-label="16 กล้อง">4 × 4</button>
-        </div>
         <div class="live-settings">
+          <label>จำนวนช่อง <select id="live-layout">
+            <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+            <option value="4" selected>4</option><option value="5">5</option><option value="6">6</option>
+            <option value="7">7</option><option value="8">8</option><option value="9">9</option>
+            <option value="10">10</option>
+          </select></label>
           <label>คุณภาพ <select id="preview-quality"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
           <label>Tracking Overlay <select id="preview-overlay"><option value="smooth">Smooth Tracking</option><option value="detection">Detection Only</option><option value="off">Off</option></select></label>
           <label>เฟรมเป้าหมาย <select id="preview-rate"><option value="auto">Auto</option><option value="5">5 FPS</option><option value="10">10 FPS</option><option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30">30 FPS</option></select></label>

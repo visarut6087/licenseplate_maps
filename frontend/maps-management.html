@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="th" data-type="software">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ดูตำแหน่งกล้อง IP และกำหนดพื้นที่สำหรับลงทะเบียนรถผู้มาติดต่อ">
+  <meta name="theme-color" content="#101b24">
+  <title>Maps Management · ระบบอ่านป้ายทะเบียนรถ</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="sidebar.css">
+  <link rel="stylesheet" href="vehicle-registry/style.css">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <script defer src="sidebar.js"></script>
+  <script defer src="vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="vehicle-registry/area-map.js"></script>
+</head>
+<body>
+<a class="skip" href="#workspace">ข้ามไปพื้นที่ทำงาน</a>
+<div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+<header class="sidebar-mobile-bar"></header>
+<main id="workspace" class="vehicle-registry" tabindex="-1">
+  <div class="registry-heading"><h1>Maps Management</h1></div>
+  <section class="panel" aria-labelledby="registration-map-title">
+    <div class="panel-head"><h2 id="registration-map-title">ตำแหน่งกล้อง IP และพื้นที่ลงทะเบียน</h2></div>
+    <div id="registration-map" aria-label="แผนที่ตำแหน่งกล้อง IP"></div>
+    <p id="registration-map-status" class="panel-foot" role="status">คลิกบนแผนที่แล้วลากหมุดเพื่อปรับตำแหน่งพื้นที่</p>
+    <form id="registration-area-pin" class="panel-foot" method="post">
+      <label>พื้นที่ <select name="area_id"><option value="">สร้างพื้นที่ใหม่</option></select></label>
+      <label>ชื่อพื้นที่ <input name="name" maxlength="160" required></label>
+      <button type="submit" disabled>บันทึกพื้นที่และใช้ลงทะเบียน</button>
+    </form>
+  </section>
+</main>
+</div></div>
+</body>
+</html>

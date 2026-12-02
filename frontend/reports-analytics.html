@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101b24">
+  <title>Reports &amp; Analytics · License Plate Maps</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="sidebar.css">
+  <link rel="stylesheet" href="reports-analytics.css">
+  <script defer src="sidebar.js"></script>
+  <script type="module" src="reports-analytics.js"></script>
+</head>
+<body>
+<a class="skip" href="#workspace">ข้ามไปยังรายงาน</a>
+<div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+  <header class="sidebar-mobile-bar"></header>
+  <main id="workspace" class="reports-page" tabindex="-1">
+    <div class="reports-heading">
+      <div><h1>Reports &amp; Analytics</h1><p>สถิติการตรวจจับและการทำงานของระบบ · เวลาไทย (UTC+7)</p></div>
+      <div class="report-actions">
+        <button type="button" class="secondary" data-export="csv" disabled>CSV</button>
+        <button type="button" class="secondary" data-export="xlsx" disabled>XLSX</button>
+        <button type="button" class="secondary" id="print-report" disabled>พิมพ์ / บันทึก PDF</button>
+      </div>
+    </div>
+    <nav id="report-tabs" class="report-tabs" aria-label="หมวดรายงาน">
+      <button type="button" data-template="traffic" aria-pressed="true">Traffic</button>
+      <button type="button" data-template="cameras" aria-pressed="false">Cameras &amp; Areas</button>
+      <button type="button" data-template="registry" aria-pressed="false">Vehicle Registry</button>
+      <button type="button" data-template="visitors" aria-pressed="false">Visitor &amp; Area Access</button>
+      <button type="button" data-template="ocr" aria-pressed="false">OCR Performance</button>
+      <button type="button" data-template="alerts" aria-pressed="false">Alerts &amp; Watchlist</button>
+      <button type="button" data-template="storage" aria-pressed="false">Storage &amp; Integrity</button>
+      <button type="button" data-template="generator" aria-pressed="false">Report Generator</button>
+    </nav>
+    <form id="report-filters" class="report-filters">
+      <div class="report-fields">
+        <label>ช่วงวันที่<select id="date-preset">
+          <option value="today">วันนี้</option><option value="yesterday">เมื่อวาน</option>
+          <option value="7">7 วันล่าสุด</option><option value="30">30 วันล่าสุด</option>
+          <option value="week">สัปดาห์นี้</option><option value="month">เดือนนี้</option>
+          <option value="last-month">เดือนก่อน</option><option value="year">ปีนี้</option>
+          <option value="custom">กำหนดเอง</option>
+        </select></label>
+        <label>ตั้งแต่วันที่<input type="date" name="date_from" required></label>
+        <label>ถึงวันที่<input type="date" name="date_to" required></label>
+        <label>แหล่งข้อมูล<select name="source_type">
+          <option value="IP_CAMERA">IP Camera</option><option value="MP4">MP4 Testing</option>
+          <option value="ALL">ทุกแหล่ง (แยกผล)</option>
+        </select></label>
+        <label data-for="traffic cameras ocr generator">จัดกลุ่มตาม<select name="period">
+          <option value="hour">ชั่วโมง</option><option value="day" selected>วัน</option>
+          <option value="week">สัปดาห์</option><option value="month">เดือน</option><option value="year">ปี</option>
+        </select></label>
+        <label data-for="traffic generator">เปรียบเทียบกับ<select name="comparison">
+          <option value="equal">ช่วงก่อนหน้าเท่ากัน</option><option value="week">สัปดาห์ก่อน</option>
+          <option value="month">เดือนก่อน</option><option value="year">ปีก่อน</option>
+        </select></label>
+        <label data-for="generator" hidden>เทมเพลต<select id="report-template">
+          <option value="executive">Executive Summary</option><option value="traffic">Traffic Operations</option>
+          <option value="cameras">Camera Performance</option><option value="ocr">OCR Quality</option>
+          <option value="visitors">Visitor and Access</option><option value="alerts">Alerts and Incident</option>
+          <option value="storage">Storage and Integrity</option><option value="overview">Full System Analytics</option>
+        </select></label>
+        <button type="submit">แสดงรายงาน</button>
+      </div>
+      <details>
+        <summary>ตัวกรองเพิ่มเติม</summary>
+        <div class="report-fields">
+          <label>ตั้งแต่ชั่วโมง<input name="hour_from" type="number" min="0" max="23" placeholder="0"></label>
+          <label>ก่อนชั่วโมง<input name="hour_to" type="number" min="1" max="24" placeholder="24"></label>
+          <label>ID กล้อง<input name="camera_id" maxlength="100"></label>
+          <label>ID พื้นที่<input name="area_id" inputmode="numeric" pattern="[0-9]+" maxlength="19"></label>
+          <label>ประเภทรถ<input name="vehicle_type" maxlength="100"></label>
+          <label>จังหวัด<input name="province" maxlength="100"></label>
+          <label>ผลตรวจสอบ<select name="validation_status"><option value="">ทั้งหมด</option>
+            <option>VALID</option><option>INVALID</option><option>REVIEW</option></select></label>
+          <label data-for="registry generator" hidden>สถานะทะเบียน<input name="registry_status" maxlength="100"></label>
+          <label data-for="visitors generator" hidden>ผลตรวจสิทธิ์เข้าพื้นที่<input name="access_status" maxlength="100"></label>
+          <label data-for="alerts generator" hidden>ประเภทแจ้งเตือน<input name="alert_type" maxlength="100"></label>
+          <label data-for="alerts generator" hidden>ระดับแจ้งเตือน<input name="alert_severity" maxlength="100"></label>
+        </div>
+        <p class="muted">ตัวกรองผลตรวจสิทธิ์และการแจ้งเตือนใช้กับหมวดที่เกี่ยวข้อง สถานะทะเบียนใช้กรองเหตุการณ์ตรวจจับ</p>
+      </details>
+    </form>
+    <p id="report-message" class="notice" role="status" aria-live="polite" hidden></p>
+    <div id="report-content" aria-busy="false"></div>
+  </main>
+</div></div>
+</body>
+</html>

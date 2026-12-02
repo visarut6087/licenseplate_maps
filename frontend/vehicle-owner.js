@@ -11,6 +11,8 @@
     ['rg_id', 'Registration ID'], ['rg_lnumber', 'ทะเบียนในระบบกลาง'], ['biog_name', 'ผู้ลงทะเบียน'],
     ['biog_unitname', 'หน่วยงาน'], ['biog_posname', 'ตำแหน่ง'], ['rg_brand', 'ยี่ห้อ'],
     ['rg_model', 'รุ่น / ประเภทรถ'], ['rg_color', 'สีรถ'], ['rg_province', 'รหัสจังหวัด'],
+    ['rg_owner', 'ค่า rg_owner'], ['has_vehicle_image', 'ภาพรถ'],
+    ['has_license_file', 'เอกสารทะเบียน'], ['has_tax_file', 'เอกสารภาษี'],
   ];
   const eventKey = (event) => event?.id ? JSON.stringify([event.id, event.source_id ?? null]) : null;
 
@@ -75,6 +77,7 @@
       this.targets.clear();
       for (const items of this.groups.values()) {
         for (const event of items) {
+          if (event.registry_snapshot) continue;
           const key = eventKey(event);
           if (key) this.targets.set(key, event);
         }
@@ -86,6 +89,7 @@
     }
 
     result(event) {
+      if (event?.registry_snapshot) return event.registry_snapshot;
       const key = eventKey(event);
       const result = this.results.get(key);
       if (!result || (result.registration_status === 'PENDING' && event?.registration_status === 'MATCHED')) {
@@ -156,7 +160,8 @@
         const title = document.createElement('dt');
         const value = document.createElement('dd');
         title.textContent = label;
-        value.textContent = owner[field] ?? '-';
+        value.textContent = typeof owner[field] === 'boolean' ? (owner[field] ? 'มีข้อมูล' : 'ไม่มีข้อมูล')
+          : owner[field] ?? '-';
         fields.append(title, value);
       }
       root.replaceChildren(heading, plate, status, fields);

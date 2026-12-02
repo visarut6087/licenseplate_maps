@@ -1,0 +1,59 @@
+.reports-page { max-width: 1560px; margin-inline: auto; }
+.reports-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin-bottom: 22px; }
+.reports-heading p, .report-meta, .report-section p { color: var(--muted); }
+.reports-heading p { margin: 6px 0 0; }
+.report-actions, .report-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.report-tabs { border-bottom: 1px solid var(--line); margin-bottom: 14px; padding-bottom: 8px; }
+.report-tabs button { background: transparent; color: var(--muted); border: 1px solid transparent; padding-inline: 13px; }
+.report-tabs button[aria-pressed="true"] { border-color: var(--line); background: var(--panel); color: var(--accent); }
+.report-filters, .report-section { border: 1px solid var(--line); border-radius: 9px; background: var(--panel); margin-bottom: 15px; }
+.report-filters { padding: 15px; }
+.report-fields { display: grid; gap: 10px; align-items: end; grid-template-columns: repeat(auto-fit,minmax(min(135px,100%),1fr)); }
+.report-fields label { display: grid; gap: 5px; margin: 0; min-width: 0; }
+.report-fields input, .report-fields select { margin: 0; width: 100%; min-width: 0; }
+.report-filters details { margin-top: 12px; }
+.report-filters details[open] summary { margin-bottom: 10px; }
+.report-filters summary { cursor: pointer; font-size: 13px; color: var(--accent); width: fit-content; }
+.report-filters .muted { margin: 10px 0 0; }
+.report-meta { font-size: 13px; overflow-wrap: anywhere; }
+.report-source { margin-top: 24px; }
+.report-source h2 { margin: 0 0 12px; font-size: 20px; }
+.report-source small { margin-left: 8px; color: #ffdba2; }
+.report-section { padding: 16px; }
+.report-section h3 { margin: 0 0 12px; }
+.report-section h4 { margin: 0 0 8px; }
+.report-section p { margin: 6px 0; }
+.report-metrics { margin: 0 0 16px; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit,minmax(min(128px,100%),1fr)); }
+.report-metrics div { padding: 10px; border: 1px solid var(--line); border-radius: 7px; }
+.report-metrics dt { color: var(--muted); font-size: 12px; }
+.report-metrics dd { margin: 3px 0 0; font-size: 22px; font-variant-numeric: tabular-nums; }
+.report-tables { display: grid; gap: 13px; grid-template-columns: repeat(auto-fit,minmax(min(380px,100%),1fr)); }
+.report-tables > div { min-width: 0; }
+.report-table { overflow: auto; max-height: 380px; border: 1px solid var(--line); border-radius: 6px; }
+.report-table th { position: sticky; top: 0; }
+.report-table td, .report-table th { padding: 7px 10px; white-space: nowrap; }
+.report-plot { margin: 12px 0 16px; }
+.report-plot figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.report-plot canvas { width: 100%; height: 190px; }
+.report-heatmap { overflow: auto; margin-bottom: 15px; }
+.report-heatmap td, .report-heatmap th { padding: 4px 5px; text-align: center; font-variant-numeric: tabular-nums; }
+.report-heatmap td { background: color-mix(in srgb,var(--accent) var(--activity),#12212b); color: var(--heat-text,#dce8ee); }
+@media (max-width: 650px) { .reports-heading { align-items: start; flex-direction: column; } }
+@page {
+  size: A4;
+  margin: 12mm;
+  @bottom-right { content: counter(page) " / " counter(pages); color: #384650; font: 10px sans-serif; }
+}
+@media print {
+  .reports-page { --line: #ccd3d8; --panel: white; --muted: #384650; --accent: #1e7651; }
+  body, .app-shell, .app-content, .reports-page { display: block !important; color: #14212a; background: white; }
+  .sidebar-rail, .sidebar-mobile-bar, .skip, .report-actions, .report-tabs, .report-filters, .report-plot button { display: none !important; }
+  .reports-page { padding: 0; }
+  .report-table, .report-heatmap { max-height: none; overflow: visible; }
+  .report-source small { color: #5d3b09; }
+  .report-tables { display: block; }
+  .report-tables > div { margin-bottom: 12px; }
+  .report-table :is(th,td), .report-heatmap :is(th,td) { color: #14212a; background: white; white-space: normal; font-size: 9px; }
+  .report-plot, .report-metrics, tr { break-inside: avoid; }
+  h2, h3, h4 { break-after: avoid; }
+}

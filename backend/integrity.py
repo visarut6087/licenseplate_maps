@@ -51,6 +51,8 @@ def inspect_integrity(root, env, *, remote_limit=0):
             findings['ORPHAN_RECORD'] += 1
             continue
         image = events[event_id]['images'].get(kind)
+        if image and image['status'] == 'LOCAL_BACKUP_EXPIRED':
+            continue
         if not image or image['status'] != 'PRESENT':
             findings['MISSING_LOCAL_IMAGE'] += 1
         elif (image['sha256'], image['bytes']) != (digest, size):

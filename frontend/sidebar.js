@@ -23,15 +23,16 @@
       ['Live Monitoring', 'live', 'index.html', 'camera-tab'],
       ['MP4 Testing', 'video', 'video.html', 'video-tab'],
       ['Camera Management & Map', 'map', 'cameras.html', 'map-tab'],
+      ['Maps Management', 'map', 'maps-management.html', 'maps-management-tab'],
     ]],
     ['Vehicle & Events', [
       ['Vehicle Lookup', 'registry', 'vehicle-registry/index.html', 'vehicle-lookup-tab'],
       ['Vehicle Registration', 'registry', 'vehicle-registry/registration.html', 'vehicle-registration-tab'],
       ['Central Integration', 'integration'],
       ['Detection Logs', 'logs', 'detection-logs.html', 'detection-logs-tab'],
-      ['Alerts & Watchlist', 'alerts'],
+      ['Alerts & Watchlist', 'alerts', 'alerts.html', 'alerts-tab'],
     ]],
-    ['Management', [['Reports & Analytics', 'reports']]],
+    ['Management', [['Reports & Analytics', 'reports', 'reports-analytics.html', 'reports-analytics-tab']]],
   ];
   const icon = (name) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" '
     + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[name] + '</svg>';

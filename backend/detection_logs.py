@@ -19,6 +19,9 @@ from .history_csv import EVENT_ID, audit_history, history_connection, live_event
 from .image_storage import evidence_path as saved_path, valid_local_jpeg
 from .integrity import inspect_integrity
 from .ocr_logging import display_reason, ocr_confidence
+from .registry_status import registry_status_display
+from .reports import EventFilters, report_events
+from .vehicle_registry.event_lookup import OWNER_FIELDS
 
 
 router = APIRouter(prefix='/api/detection-logs', tags=['Detection logs'])
@@ -70,17 +73,13 @@ class LogPage(LogFilters):
     indexed_through: int | None = Field(None, ge=0, le=MAX_SEQUENCE)
 
 
-def filter_sql(filters, *, include_pending=False):
+def filter_sql(filters):
     if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
         raise HTTPException(422, 'Start date must not be after end date.')
     predicates, params = [], []
     if filters.scope != 'all':
         condition = 'IS NULL' if filters.scope == 'passed' else 'IS NOT NULL'
-        predicate = f'ocr_display_reason(payload) {condition}'
-        if include_pending and filters.scope == 'passed':
-            predicate = (f"({predicate} OR (json_extract(payload, '$.ocr_consensus_status')='PENDING' "
-                         "AND json_extract(payload, '$.registration_status')='PENDING'))")
-        predicates.append(predicate)
+        predicates.append(f'ocr_display_reason(payload) {condition}')
     if query := filters.q.strip():
         predicates.append('(' + ' OR '.join(
             f"instr(lower(coalesce(json_extract(payload, '$.{key}'), '')), lower(?)) > 0"
@@ -129,6 +128,16 @@ def event_data(row, detail=False, supplemental=None):
     registry = data.get('registry')
     if isinstance(registry, dict):
         result['registration_reason'] = redact(registry.get('reason'))
+    registry = registry if isinstance(registry, dict) else {}
+    registry_status = registry.get('status') or data.get('registration_status') or 'NOT_CHECKED'
+    match_status = registry.get('match_status')
+    result['registry_snapshot'] = {
+        'registration_status': registry_status,
+        'registration_status_display': registry_status_display(registry_status, registry.get('reason'), match_status),
+        'ocr_consensus_status': data.get('ocr_consensus_status'),
+        'owner': ({key: redact(registry.get(field)) for key, field in OWNER_FIELDS.items()}
+                  if registry_status == 'MATCHED' else None),
+    }
     if detail and isinstance(data.get('normalized_ocr'), dict):
         result['normalized_ocr'] = {key: redact(value) for key, value in ocr_logging.normalized_ocr(data['normalized_ocr']).items()
                                     if value is None or isinstance(value, str)}
@@ -157,8 +166,8 @@ def public_event(event):
     return result
 
 
-def find_event(storage, event_id, image_field=None):
-    with history_connection(storage, event_id, include_pending=True) as db:
+def find_event(storage, event_id, image_field=None, *, include_pending=True):
+    with history_connection(storage, event_id, include_pending=include_pending) as db:
         row = db.execute(select_events() + ' WHERE id=?', (event_id,)).fetchone()
     if row is None:
         raise HTTPException(404, 'Event not found.')
@@ -187,9 +196,9 @@ def find_event(storage, event_id, image_field=None):
 
 @router.get('')
 def search(request: Request, filters: Annotated[LogPage, Query()]):
-    where, params = filter_sql(filters, include_pending=True)
+    where, params = filter_sql(filters)
     storage = request.app.state.storage
-    with history_connection(storage, include_pending=True) as db:
+    with history_connection(storage) as db:
         register_ocr_filter(db)
         db.execute('BEGIN')
         indexed = db.execute('SELECT COALESCE(MAX(sequence), 0) FROM indexed_events').fetchone()[0]
@@ -215,9 +224,9 @@ def revision(request: Request):
     storage = request.app.state.storage
     if storage.backend_name == 'postgresql':
         return {'sequence': storage.revision()}
-    db, _ = read_index(storage, include_pending=True)
+    db, _ = read_index(storage)
     with closing(db):
-        query = live_event_query(db, include_pending=True)
+        query = live_event_query(db, include_pending=False)
         return {'sequence': db.execute(f'SELECT COALESCE(MAX(sequence), 0) FROM ({query})').fetchone()[0]}
 
 
@@ -295,9 +304,14 @@ def export(request: Request, format: Literal['csv', 'xlsx'], filters: Annotated[
     })
 
 
+@router.get('/report-events')
+def reports_detail(request: Request, filters: Annotated[EventFilters, Query()]):
+    return report_events(request, filters)
+
+
 @router.get('/{event_id}')
 def detail(request: Request, event_id: str):
-    return public_event(find_event(request.app.state.storage, event_id))
+    return public_event(find_event(request.app.state.storage, event_id, include_pending=False))
 
 
 @router.get('/{event_id}/evidence/{kind}')
@@ -319,12 +333,12 @@ def evidence_response(storage, event_id, kind, relative):
             remote_unavailable = True
         else:
             if content is not None:
-                return Response(content, media_type='image/jpeg', headers=headers)
+                return Response(content, media_type='image/jpeg', headers=headers | {'X-Evidence-Source': 'storage'})
     target = saved_path(storage.root, relative, '.jpg')
     if target:
         try:
             if valid_local_jpeg(target):
-                return FileResponse(target, media_type='image/jpeg', headers=headers)
+                return FileResponse(target, media_type='image/jpeg', headers=headers | {'X-Evidence-Source': 'local'})
         except OSError:
             pass
     if remote_unavailable:

@@ -26,4 +26,5 @@ model/ocr-base/
 results/
 uploads/
 camera-configs/
+Map/
 *.mp4

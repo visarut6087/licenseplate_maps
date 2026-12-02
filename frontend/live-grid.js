@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const layouts = [1, 4, 9, 16];
+  const maxSlots = 10;
   const qualities = ['auto', 'low', 'medium', 'high'];
   const rates = ['auto', '5', '10', '15', '24', '30'];
   const staleAfter = 3000;
@@ -20,9 +20,10 @@
   }
 
   class LiveGrid {
-    constructor({ apiBase, changeSource, openEvent, reportError, owners }) {
+    constructor({ apiBase, changeSource, startCamera, openEvent, reportError, owners }) {
       this.apiBase = apiBase;
       this.changeSource = changeSource;
+      this.startCamera = startCamera;
       this.openEvent = openEvent;
       this.reportError = reportError;
       this.owners = owners;
@@ -43,15 +44,17 @@
       this.online = false;
       this.tiles = [];
       const saved = preference();
-      this.layout = layouts.includes(saved.layout) ? saved.layout : 4;
+      this.layout = Number.isInteger(saved.layout) && saved.layout > 0 ? Math.min(saved.layout, maxSlots) : 4;
       this.quality = qualities.includes(saved.quality) ? saved.quality : 'auto';
       this.overlayMode = ['smooth', 'detection', 'off'].includes(saved.overlayMode) ? saved.overlayMode : 'smooth';
       this.rate = rates.includes(saved.rate) ? saved.rate : 'auto';
       this.concurrency = [2, 4, 6].includes(saved.concurrency) ? saved.concurrency : 6;
       this.timeout = [1200, 2200, 4000].includes(saved.timeout) ? saved.timeout : 2200;
       this.initialized = Array.isArray(saved.slots);
+      this.autoSelectedSaved = false;
+      this.autoStarted = new Set();
       const used = new Set();
-      this.slots = Array.from({ length: 16 }, (_, index) => {
+      this.slots = Array.from({ length: maxSlots }, (_, index) => {
         const key = saved.slots?.[index];
         if (!validKey(key) || used.has(key)) return null;
         used.add(key);
@@ -62,11 +65,15 @@
       const camera = query.get('camera');
       this.target = /^[a-f0-9]{32}$/.test(target || '')
         ? { source: target, camera: /^[a-f0-9]{32}$/.test(camera || '') ? camera : null } : null;
-      this.layoutButtons = [...document.querySelectorAll('[data-layout]')];
-      for (const button of this.layoutButtons) button.addEventListener('click', () => {
-        this.layout = Number(button.dataset.layout);
+      const layoutControl = byId('live-layout');
+      layoutControl.value = String(this.layout);
+      layoutControl.addEventListener('change', () => {
+        const previous = this.layout;
+        this.layout = Number(layoutControl.value);
+        if (this.layout > previous) this.fillSavedSlots(previous);
         this.save();
         this.render();
+        this.startVisibleCameras();
       });
       byId('preview-quality').value = this.quality;
       const overlayControl = byId('preview-overlay');
@@ -139,6 +146,30 @@
       return this.sources.get(sourceId) || null;
     }
 
+    fillSavedSlots(start = 0) {
+      const options = [...this.saved.keys()].map(cameraKey).filter(key => !this.slots.includes(key));
+      for (let index = start; index < this.layout && options.length; index += 1) {
+        if (!this.slots[index]) this.slots[index] = options.shift();
+      }
+    }
+
+    startVisibleCameras() {
+      if (!this.online) return;
+      for (const key of this.slots.slice(0, this.layout)) {
+        const id = key?.startsWith('c:') ? key.slice(2) : null;
+        if (!id || !this.saved.has(id) || this.autoStarted.has(id)) continue;
+        this.autoStarted.add(id);
+        this.startSelectedCamera(key);
+      }
+    }
+
+    startSelectedCamera(key) {
+      const id = key?.startsWith('c:') ? key.slice(2) : null;
+      if (!id || !this.online || !this.saved.has(id)) return;
+      const source = this.resolve(key);
+      if (!source || ['stopped', 'error', 'finished'].includes(source.status)) void this.startCamera(id);
+    }
+
     update(sources, saved, events, online = true) {
       this.online = online;
       this.sources = new Map(sources.filter((source) => source.kind === 'camera').map((source) => [source.id, source]));
@@ -167,6 +198,11 @@
           changed = true;
         }
       }
+      if (online && !this.autoSelectedSaved && this.saved.size) {
+        this.autoSelectedSaved = true;
+        this.fillSavedSlots();
+        changed = true;
+      }
       if (changed) this.save();
       if (this.target && online) {
         const { source, camera } = this.target;
@@ -176,6 +212,7 @@
       }
       if (!online) this.abortAll();
       this.render();
+      this.startVisibleCameras();
     }
 
     clearTarget() {
@@ -208,7 +245,12 @@
       tile.ocrCount = node.querySelector('.live-ocr-count');
       tile.context = tile.canvas.getContext('2d', { alpha: false });
       tile.picker.setAttribute('aria-label', 'เลือกกล้องช่อง ' + (index + 1));
-      tile.picker.addEventListener('change', () => this.select(index, tile.picker.value || null));
+      tile.picker.addEventListener('change', () => {
+        const key = tile.picker.value || null;
+        this.select(index, key);
+        if (this.online && key?.startsWith('c:')) this.autoStarted.add(key.slice(2));
+        this.startSelectedCamera(key);
+      });
       tile.details.addEventListener('click', () => this.openDetails(tile));
       tile.tracking.setAttribute('aria-label', 'แสดงเฟรมตรวจจับล่าสุด');
       tile.tracking.addEventListener('click', () => {
@@ -324,8 +366,7 @@
     }
 
     render() {
-      this.container.style.setProperty('--live-columns', String(Math.sqrt(this.layout)));
-      for (const button of this.layoutButtons) button.setAttribute('aria-pressed', String(Number(button.dataset.layout) === this.layout));
+      this.container.style.setProperty('--live-columns', String(Math.ceil(Math.sqrt(this.layout))));
       while (this.tiles.length > this.layout) {
         const tile = this.tiles.pop();
         this.reset(tile);
@@ -336,7 +377,10 @@
         this.tiles.push(tile);
         this.container.append(tile.node);
       }
-      const options = [...this.sources.values()].filter(isSelectable).map((source) => [this.keyFor(source.id), source.name]);
+      const options = new Map([...this.saved.values()].map(camera => [cameraKey(camera.id), camera.name]));
+      for (const source of this.sources.values()) {
+        if (isSelectable(source)) options.set(this.keyFor(source.id), source.name);
+      }
       const now = performance.now();
       for (const tile of this.tiles) {
         const key = this.slots[tile.index];
@@ -360,7 +404,7 @@
         tile.full.hidden = !source;
         tile.tracking.hidden = !source;
         tile.tracking.setAttribute('aria-pressed', String(tile.view === 'tracking'));
-        const available = options.map(([id, name]) => {
+        const available = [...options].map(([id, name]) => {
           const assigned = this.slots.indexOf(id);
           return [id, assigned >= 0 && assigned !== tile.index ? name + ' · ช่อง ' + (assigned + 1) : name];
         });

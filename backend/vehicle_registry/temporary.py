@@ -2,17 +2,19 @@
 
 from contextlib import contextmanager
 from datetime import timezone
+import sqlite3
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from psycopg import Error
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from ..area_access import Registration, approve_visitor, transition_allowed
-from ..config import deployment_env
+from ..config import MAP_DIR
+from ..map_pins import load_pins, save_pin
 from ..thai_plate import CAR, MOTORCYCLE, PROVINCES, normalized
 
 router = APIRouter(prefix='/temporary')
@@ -49,14 +51,18 @@ class Decision(BaseModel):
     reason: RequiredText
 
 
-def actor():
-    try:
-        value = int(deployment_env().get('TEMPORARY_REGISTRATION_ACTOR_ID') or '')
-        if not 0 < value < 2**63:
-            raise ValueError
-    except (TypeError, ValueError):
-        raise HTTPException(503, 'temporary_registration_actor_not_configured') from None
-    return value
+class AreaPin(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: RequiredText | None = None
+    area_id: int | None = Field(default=None, gt=0, le=2**63-1)
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+    @model_validator(mode='after')
+    def require_area_reference(self):
+        if (self.area_id is None) == (self.name is None):
+            raise ValueError('choose_existing_area_or_new_name')
+        return self
 
 
 @contextmanager
@@ -70,7 +76,14 @@ def transaction(request, *, write=False):
             with db.cursor(row_factory=dict_row) as cursor:
                 yield cursor
     except Error as error:
-        code = 'temporary_registration_permissions_unavailable' if error.sqlstate == '42501' else 'temporary_registration_unavailable'
+        if error.sqlstate == '42501':
+            code = 'temporary_registration_permissions_unavailable'
+        elif (error.diag.table_name == 'area_vehicle_registrations'
+              and (error.diag.column_name == 'registered_by' or error.diag.constraint_name in (
+                  'area_vehicle_registrations_check1', 'area_vehicle_registrations_check3'))):
+            code = 'temporary_registration_schema_update_required'
+        else:
+            code = 'temporary_registration_unavailable'
         raise HTTPException(503, code) from None
 
 
@@ -83,7 +96,8 @@ def listing(request: Request, response: Response, q: str = Query('', max_length=
         areas = db.execute("""SELECT area_id::text, area_name FROM lpr.areas
             WHERE is_active ORDER BY area_name""").fetchall()
         db.execute("""SELECT v.registration_id::text, v.registration_no, v.plate_number, v.province,
-            v.owner_name, v.area_id::text, v.area_name, v.valid_from, v.valid_until, v.effective_status
+            v.owner_name, v.area_id::text, v.area_name, v.valid_from, v.valid_until, v.effective_status,
+            v.registration_source
             FROM lpr.v_area_registrations v WHERE v.registration_type='VISITOR'
               AND (%s::bigint IS NULL OR v.area_id=%s)
               AND (%s::text IS NULL OR v.effective_status=%s)
@@ -106,10 +120,40 @@ def listing(request: Request, response: Response, q: str = Query('', max_length=
             'summary': summary}
 
 
-def audit(db, actor_id, registration_id, action, details):
+def audit(db, registration_id, action, details):
     db.execute("""INSERT INTO lpr.audit_logs (user_id,action,resource_type,resource_id,result_status,details)
-        VALUES (%s,%s,'AREA_VISITOR_REGISTRATION',%s,'SUCCESS',%s)""",
-               (actor_id, action, str(registration_id), Jsonb(details)))
+        VALUES (NULL,%s,'AREA_VISITOR_REGISTRATION',%s,'SUCCESS',%s)""",
+               (action, str(registration_id), Jsonb({'actor_source': 'WEB', **details})))
+
+
+@router.get('/area-map')
+def area_map(request: Request):
+    with transaction(request) as db:
+        areas = db.execute('SELECT area_id::text, area_name FROM lpr.areas WHERE is_active ORDER BY area_name').fetchall()
+    try:
+        pins = load_pins(MAP_DIR)
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, 'map_storage_unavailable') from None
+    return [area | pins[area['area_id']] for area in areas if area['area_id'] in pins]
+
+
+@router.post('/area-map', status_code=201)
+def create_area_pin(request: Request, pin: AreaPin):
+    with transaction(request, write=pin.area_id is None) as db:
+        if pin.area_id is not None:
+            area = db.execute('SELECT area_id::text, area_name FROM lpr.areas WHERE area_id=%s AND is_active',
+                              (pin.area_id,)).fetchone()
+            if area is None:
+                raise HTTPException(404, 'temporary_registration_area_inactive')
+        else:
+            area = db.execute("""INSERT INTO lpr.areas (area_code, area_name)
+                VALUES (%s,%s) RETURNING area_id::text, area_name""",
+                              ('AREA-IP-' + uuid4().hex, pin.name)).fetchone()
+        try:
+            save_pin(MAP_DIR, area['area_id'], pin.latitude, pin.longitude)
+        except (OSError, sqlite3.Error):
+            raise HTTPException(503, 'map_storage_unavailable') from None
+    return area | {'latitude': pin.latitude, 'longitude': pin.longitude}
 
 
 @router.get('/{registration_id}')
@@ -128,7 +172,7 @@ def detail(request: Request, response: Response, registration_id: Annotated[int,
 
 
 @router.post('', status_code=201)
-def create(request: Request, form: VisitorForm, user_id: Annotated[int, Depends(actor)]):
+def create(request: Request, form: VisitorForm):
     with transaction(request, write=True) as db:
         db.execute('SELECT 1 FROM lpr.areas WHERE area_id=%s AND is_active', (form.area_id,))
         if not db.fetchone():
@@ -143,25 +187,25 @@ def create(request: Request, form: VisitorForm, user_id: Annotated[int, Depends(
         row = db.execute("""INSERT INTO lpr.area_vehicle_registrations
             (registration_no,area_id,plate_number,province,vehicle_type,vehicle_brand,vehicle_model,
              vehicle_color,owner_name,unit_name,visit_purpose,contact_person,note,registration_type,
-             registration_source,valid_from,valid_until,approval_status,registered_by)
+             registration_source,valid_from,valid_until,approval_status)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'VISITOR','WEB',now(),
-                    now()+interval '24 hours','PENDING',%s)
+                    now()+interval '24 hours','PENDING')
             RETURNING registration_id,registration_no,approval_status""",
             ('VIS-' + uuid4().hex, form.area_id, form.plate_number, form.province, form.vehicle_type,
              form.vehicle_brand, form.vehicle_model or None, form.vehicle_color, form.owner_name, form.unit_name,
-             form.visit_purpose, form.contact_person, form.note or None, user_id)).fetchone()
-        audit(db, user_id, row['registration_id'], 'REGISTER', {})
+             form.visit_purpose, form.contact_person, form.note or None)).fetchone()
+        audit(db, row['registration_id'], 'REGISTER', {})
     return row
 
 
 @router.post('/{registration_id}/{action}')
 def decide(request: Request, registration_id: Annotated[int, Path(gt=0, le=2**63-1)],
            action: Literal['approve', 'reject', 'revoke'],
-           body: Decision, user_id: Annotated[int, Depends(actor)]):
+           body: Decision):
     target = {'approve': 'APPROVED', 'reject': 'REJECTED', 'revoke': 'REVOKED'}[action]
     with transaction(request, write=True) as db:
         row = db.execute("""SELECT r.* FROM lpr.area_vehicle_registrations r
-            WHERE r.registration_id=%s AND r.registration_type='VISITOR'
+            WHERE r.registration_id=%s AND r.registration_type='VISITOR' AND r.registration_source='WEB'
             FOR UPDATE OF r""", (registration_id,)).fetchone()
         if not row:
             raise HTTPException(404, 'temporary_registration_not_found')
@@ -179,14 +223,14 @@ def decide(request: Request, registration_id: Annotated[int, Path(gt=0, le=2**63
             if conflict:
                 raise HTTPException(409, 'overlapping_registration')
             db.execute("""UPDATE lpr.area_vehicle_registrations SET approval_status='APPROVED',
-                approved_by=%s,approved_at=%s,valid_from=%s,valid_until=%s,updated_at=%s WHERE registration_id=%s""",
-                       (user_id, at, period.valid_from, period.valid_until, at, registration_id))
+                approved_by=NULL,approved_at=%s,valid_from=%s,valid_until=%s,updated_at=%s WHERE registration_id=%s""",
+                       (at, period.valid_from, period.valid_until, at, registration_id))
         elif target == 'REVOKED':
             db.execute("""UPDATE lpr.area_vehicle_registrations SET approval_status='REVOKED',
-                revoked_by=%s,revoked_at=%s,revoke_reason=%s,updated_at=%s WHERE registration_id=%s""",
-                       (user_id, at, body.reason, at, registration_id))
+                revoked_by=NULL,revoked_at=%s,revoke_reason=%s,updated_at=%s WHERE registration_id=%s""",
+                       (at, body.reason, at, registration_id))
         else:
             db.execute("""UPDATE lpr.area_vehicle_registrations SET approval_status='REJECTED', updated_at=%s
                 WHERE registration_id=%s""", (at, registration_id))
-        audit(db, user_id, registration_id, target, {'reason': body.reason})
+        audit(db, registration_id, target, {'reason': body.reason})
     return {'registration_id': registration_id, 'approval_status': target}

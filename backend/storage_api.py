@@ -20,7 +20,7 @@ PATH_PART = re.compile(r'[A-Za-z0-9_-]{1,128}(?:\.jpg)?')
 
 def client_settings(env):
     origin = env.get('LOG_IMAGE_UPLOADS_API_URL') or ''
-    key = env.get('LOG_IMAGE_UPLOADS_KEY') or env.get('LOG_IMAGE_UPLOADS_API_KEY') or ''
+    key = env.get('LOG_IMAGE_UPLOADS_KEY') or ''
     try:
         url = urlsplit(origin)
         if (url.scheme != 'https' or not url.hostname or url.username is not None or url.query or url.fragment
@@ -91,11 +91,18 @@ class MinioStorageAdapter:
             return None
         try:
             response = json.loads(body)
-            if method == 'GET' and path == 'me' and mime == 'application/json' and isinstance(response, dict) and 'slug' in response and 'success' not in response:
-                return response
-            if mime != 'application/json' or not isinstance(response, dict) or response.get('success') is not True:
+            if mime != 'application/json' or not isinstance(response, dict):
                 raise ValueError
-            return response['data']
+            if response.get('success') is True:
+                return response['data']
+            if 'success' not in response:
+                if (method, path) == ('GET', 'me') and 'slug' in response:
+                    return response
+                if (method, path) == ('GET', 'folders') and isinstance(response.get('items'), list):
+                    return response
+                if (method, path) == ('POST', 'folders') and isinstance(response.get('path'), str):
+                    return response
+            raise ValueError
         except (ValueError, KeyError, TypeError):
             raise StorageAPIError('INVALID_STORAGE_API_RESPONSE') from None
 
@@ -127,6 +134,8 @@ class MinioStorageAdapter:
             if not isinstance(folders, list) or not any(
                     item == folder or (isinstance(item, dict) and item.get('path') == folder) for item in folders):
                 raise StorageAPIError('STORAGE_FOLDER_CONFLICT')
+        elif not isinstance(result, dict) or result.get('path') != folder:
+            raise StorageAPIError('INVALID_STORAGE_API_RESPONSE')
         self.folders.add(folder)
 
     def upload(self, path, content, *, idempotency_key, timeout):

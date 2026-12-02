@@ -18,7 +18,8 @@ FOLDER = 'detection/full_images/2026-11-27'
 JPEG = b'\xff\xd8\xffmock jpeg\xff\xd9'
 
 
-def test_minio_contract_uses_app_relative_folders_and_downloads_by_file_id():
+@pytest.mark.parametrize('bare_folders', [False, True])
+def test_minio_contract_uses_app_relative_folders_and_downloads_by_file_id(bare_folders):
     calls, references = [], []
     folders = {'detection'}
 
@@ -33,12 +34,15 @@ def test_minio_contract_uses_app_relative_folders_and_downloads_by_file_id():
             return httpx.Response(200, json={'success': True, 'data': {'application_slug': 'lpr-fixture'}})
         if path == 'folders':
             if request.method == 'GET':
-                return httpx.Response(200, json={'success': True, 'data': {'folders': [{'path': name} for name in folders]}})
+                items = [{'path': name} for name in folders]
+                return httpx.Response(200, json={'items': items} if bare_folders else {
+                    'success': True, 'data': {'folders': items}})
             folder = json.loads(request.read())['path']
             if folder in folders:
                 return httpx.Response(409)
             folders.add(folder)
-            return httpx.Response(201, json={'success': True, 'data': {'path': folder}})
+            return httpx.Response(201, json={'path': folder, 'application': 'lpr-fixture'} if bare_folders else {
+                'success': True, 'data': {'path': folder}})
         if path == 'files':
             mime = ('Content-Type: ' + request.headers['content-type'] + '\r\n\r\n').encode('ascii')
             parts = BytesParser(policy=policy.default).parsebytes(mime + request.read())

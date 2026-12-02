@@ -9,7 +9,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 lpr \
     && useradd --uid 10001 --gid 10001 --create-home lpr \
-    && install -d -o lpr -g lpr -m 0700 /data/results /data/uploads /data/camera-configs /data/huggingface /app/model/ocr-base
+    && install -d -o lpr -g lpr -m 0700 /data/results /data/uploads /data/camera-configs /data/Map /data/huggingface /app/model/ocr-base
 
 COPY backend/requirements*.txt ./backend/
 RUN python -m pip install --index-url "$PYTORCH_INDEX_URL" 'torch>=2.6,<3' 'torchvision>=0.21,<1' \

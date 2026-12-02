@@ -24,7 +24,7 @@ RETRY_DELAY = 0.25
 CONSENSUS_WAIT_SECONDS = 60
 OWNER_FIELDS = dict(rg_id='rg_id', rg_lnumber='registered_plate', biog_name='owner_name', biog_posname='position',
                     biog_unitname='unit_name', rg_brand='brand', rg_model='model', rg_color='color',
-                    rg_province='province_code', has_vehicle_image='has_vehicle_image',
+                    rg_province='province_code', rg_owner='rg_owner', has_vehicle_image='has_vehicle_image',
                     has_license_file='has_license_file', has_tax_file='has_tax_file')
 log = logging.getLogger(__name__)
 

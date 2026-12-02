@@ -131,6 +131,8 @@ class ImageQueue:
             db.execute('BEGIN IMMEDIATE')
             if not any(row[1] == 'upload_eligible' for row in db.execute('PRAGMA table_info(local_image_queue)')):
                 db.execute('ALTER TABLE local_image_queue ADD COLUMN upload_eligible INTEGER NOT NULL DEFAULT 0')
+            if not any(row[1] == 'staging_pruned' for row in db.execute('PRAGMA table_info(local_image_queue)')):
+                db.execute('ALTER TABLE local_image_queue ADD COLUMN staging_pruned INTEGER NOT NULL DEFAULT 0')
 
     def stage(self, db, event, images):
         worker = self.storage.image_worker
@@ -285,7 +287,11 @@ class ImageUploadWorker:
         return checked_jpeg(content, size, digest)
 
     def download(self, event_id, kind):
-        row = self.queue.completed(event_id, kind)
+        reference = getattr(self.storage, 'remote_image_reference', None)
+        row = reference(event_id, kind) if reference else None
+        if row is None:
+            row = self.queue.completed(event_id, kind)
         if row is not None:
             path, file_id, size, digest = row
-            return self.read_remote(UploadedImage(path, file_id), size, digest)
+            if path and file_id:
+                return self.read_remote(UploadedImage(path, file_id), size, digest)

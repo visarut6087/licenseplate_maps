@@ -119,6 +119,7 @@ class RegistrationOwner(BaseModel):
     rg_model: str | None = None
     rg_color: str | None = None
     rg_province: Scalar | None = None
+    rg_owner: Scalar | None = None
     has_vehicle_image: bool | None = None
     has_license_file: bool | None = None
     has_tax_file: bool | None = None

@@ -18,8 +18,11 @@
 <main id="workspace" class="vehicle-registry" tabindex="-1">
   <div class="registry-heading"><h1>Vehicle Registration</h1></div>
   <section id="temporary-panel" class="panel" aria-labelledby="temporary-title">
-    <div class="panel-head"><h2 id="temporary-title">ลงทะเบียนรถผู้มาติดต่อ</h2></div>
-    <p id="temporary-message" class="notice" role="status"></p>
+    <div class="panel-head">
+      <h2 id="temporary-title">ทะเบียนรถผู้มาติดต่อ</h2>
+      <button type="button" id="temporary-new" aria-expanded="false" aria-controls="temporary-create-panel" disabled>ลงทะเบียนบุคคลภายนอก</button>
+    </div>
+    <p id="temporary-message" class="notice" role="status">กำลังโหลดรายการ…</p>
     <dl id="temporary-summary" class="panel-foot" aria-label="สรุปการลงทะเบียน"></dl>
     <form id="temporary-filters" class="panel-foot" method="post">
       <label>ค้นหา <input name="q" type="search" maxlength="160"></label>
@@ -27,8 +30,8 @@
       <label>สถานะ <select name="status"><option value="">ทั้งหมด</option><option value="PENDING_APPROVAL">รออนุมัติ</option><option value="ACTIVE">ใช้งานได้</option><option value="EXPIRED">หมดอายุ</option><option value="REJECTED">ไม่อนุมัติ</option><option value="REVOKED">ยกเลิก</option></select></label>
       <button type="submit">ค้นหา</button>
     </form>
-    <details id="temporary-create-panel" hidden>
-      <summary>ลงทะเบียนใหม่</summary>
+    <section id="temporary-create-panel" hidden aria-labelledby="temporary-form-title">
+      <h3 id="temporary-form-title">ลงทะเบียนรถบุคคลภายนอก</h3>
       <form id="temporary-create" method="post" autocomplete="off">
         <fieldset>
           <label>ชื่อ-นามสกุล <input name="owner_name" maxlength="160" required></label>
@@ -46,7 +49,7 @@
           <button type="submit">ส่งคำขอ</button>
         </fieldset>
       </form>
-    </details>
+    </section>
     <div class="registry-scroll">
       <table><thead><tr><th>เลขลงทะเบียน</th><th>ทะเบียน</th><th>จังหวัด</th><th>ชื่อผู้ลงทะเบียน</th><th>พื้นที่</th><th>เริ่ม</th><th>หมดอายุ</th><th>เวลาคงเหลือ</th><th>สถานะ</th><th>จัดการ</th></tr></thead>
         <tbody id="temporary-rows"></tbody></table>

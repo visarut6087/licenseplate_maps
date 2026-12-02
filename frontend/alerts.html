@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Alerts &amp; Watchlist · ระบบอ่านป้ายทะเบียนรถ</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="sidebar.css">
+  <link rel="stylesheet" href="detection-logs.css">
+  <script defer src="sidebar.js"></script>
+  <script type="module" src="alerts.js"></script>
+</head>
+<body>
+<a class="skip" href="#workspace">ข้ามไปพื้นที่ทำงาน</a>
+<div class="app-shell"><div class="sidebar-rail"></div><div class="app-content">
+<header class="sidebar-mobile-bar"></header>
+<main id="workspace" class="detection-page" tabindex="-1">
+  <div class="detection-heading"><h1>Alerts &amp; Watchlist</h1></div>
+  <div class="detection-actions" role="group" aria-label="เลือกประเภทข้อมูล">
+    <button type="button" data-view="alerts" aria-pressed="true">แจ้งเตือน</button>
+    <button type="button" data-view="watchlists" aria-pressed="false">รายการเฝ้าระวัง</button>
+  </div>
+  <p id="alerts-status" class="notice" role="status" hidden></p>
+  <dl id="alerts-summary" class="detection-summary" aria-label="สรุปแจ้งเตือน" hidden></dl>
+  <section class="panel" aria-label="รายการ">
+    <form id="alerts-filters" class="detection-filters" method="post">
+      <label>ระดับ<select name="severity"><option value="">ทั้งหมด</option><option>LOW</option><option>MEDIUM</option><option>HIGH</option></select></label>
+      <label>สถานะ<select name="status"><option value="">ทั้งหมด</option><option>NEW</option><option>ACKNOWLEDGED</option>
+        <option>INVESTIGATING</option><option>RESOLVED</option><option>FALSE_POSITIVE</option><option>DISMISSED</option></select></label>
+      <button type="submit">ค้นหา</button>
+    </form>
+    <div class="log-scroll">
+      <table class="detection-table"><thead><tr id="alerts-headers"></tr></thead><tbody id="alerts-rows"></tbody></table>
+    </div>
+    <div class="detection-pagination">
+      <button type="button" class="secondary" id="alerts-prev" disabled>ก่อนหน้า</button>
+      <button type="button" class="secondary" id="alerts-next" disabled>ถัดไป</button>
+    </div>
+  </section>
+  <section id="alert-detail" class="panel" hidden aria-labelledby="alert-detail-title">
+    <div class="panel-head"><h2 id="alert-detail-title">รายละเอียดแจ้งเตือน</h2></div>
+    <dl id="alert-fields" class="detection-fields"></dl>
+    <div id="alert-evidence" class="detection-images"></div>
+    <form id="alert-action" method="post">
+      <label>ดำเนินการ<select name="action"><option value="acknowledge">รับทราบ</option><option value="investigate">กำลังตรวจสอบ</option>
+        <option value="resolve">ปิดงาน</option><option value="dismiss">ยกเลิก</option><option value="false-positive">แจ้งเตือนผิดพลาด</option></select></label>
+      <label>เหตุผล<input name="reason" maxlength="500"></label>
+      <label id="alert-false-positive-reason" hidden>เหตุผลที่แจ้งเตือนผิดพลาด
+        <select name="false_positive_reason">
+          <option value="OCR_ERROR">OCR อ่านผิด</option><option value="INCORRECT_PLATE_MATCH">ทะเบียนไม่ตรง</option>
+          <option value="INCORRECT_PROVINCE">จังหวัดไม่ตรง</option><option value="INCORRECT_AREA">พื้นที่ไม่ตรง</option>
+          <option value="EXPIRED_WATCHLIST">Watchlist หมดอายุ</option><option value="DUPLICATE_ALERT">รายการซ้ำ</option>
+          <option value="RULE_ERROR">เงื่อนไขตรวจผิดพลาด</option><option value="OTHER">อื่น ๆ</option>
+        </select>
+      </label>
+      <button type="submit">บันทึกการดำเนินการ</button>
+    </form>
+    <ul id="alert-history" aria-label="ประวัติการดำเนินการ"></ul>
+  </section>
+</main>
+</div></div>
+</body>
+</html>

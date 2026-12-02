@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 from .config import CAMERA_CONFIGS, UPLOADS, MAX_UPLOAD, deployment_env
 from .camera_registry import Registry, router as camera_registry_router
 from .analytics import router as analytics_router
+from .reports import router as reports_router
+from .alerts import router as alerts_router
 from .detection_logs import evidence_response, find_event, public_event, router as detection_logs_router
 from .history_csv import DAY, EVENT_ID, csv_without_registry
 from .image_storage import ImageUploadWorker, UploadSettings, evidence_path
@@ -69,21 +71,23 @@ async def lifespan(app):
         if worker:
             worker.stop.set()
             await asyncio.to_thread(worker.thread.join)
-        if owned_adapter:
-            adapter.close()
         if engine == 'postgresql':
             await asyncio.to_thread(app.state.storage.close)
+        if owned_adapter:
+            adapter.close()
 
 
 app = FastAPI(title='License Plate API', version='1.0.0', lifespan=lifespan)
 LOCAL_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173']
 LOCAL_HOST = re.compile(r'(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?', re.I)
 app.add_middleware(CORSMiddleware, allow_origins=LOCAL_ORIGINS,
-                   allow_methods=['GET', 'POST', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'Authorization'],
+                   allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], allow_headers=['Content-Type', 'Authorization'],
                    expose_headers=['X-Frame-Sequence', 'X-Frame-Timestamp', 'X-Preview-Overlay'])
 app.include_router(camera_registry_router)
 app.include_router(detection_logs_router)
 app.include_router(analytics_router)
+app.include_router(reports_router)
+app.include_router(alerts_router)
 app.include_router(vehicle_registry_router)
 
 
@@ -281,5 +285,6 @@ def result_file(file_path: str):
         elif name == 'ocr.json':
             event = find_event(storage, event_id)
             if event.get('json_file') == file_path and event.get('registration_status') != 'PENDING':
+                event.pop('registry_snapshot', None)
                 return JSONResponse(public_event(event))
     raise HTTPException(404, 'ไม่พบไฟล์')

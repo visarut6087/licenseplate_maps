@@ -5,6 +5,12 @@
   if (document.querySelector('meta[name="plate-api-origin"]')) api = '';
   const url = api + '/api/detection-logs';
   const byId = (id) => document.getElementById(id);
+  const reportQuery = new URLSearchParams(location.search);
+  if (reportQuery.get('analytics') === '1') {
+    reportQuery.delete('analytics');
+    showReportEvents(reportQuery);
+    return;
+  }
   const form = byId('log-filters');
   const limit = 25;
   const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -27,6 +33,74 @@
     node.textContent = text;
     if (className) node.className = className;
     return node;
+  }
+
+  function showReportEvents(params) {
+    const workspace = byId('workspace');
+    const title = element('h1', 'Detection Logs');
+    const destination = element('a', 'กลับไปยัง Reports & Analytics');
+    destination.href = 'reports-analytics.html';
+    const state = element('p', '', 'notice');
+    state.setAttribute('role', 'status');
+    const region = element('section', '', 'panel');
+    const scroller = element('div', '', 'table-wrap');
+    scroller.tabIndex = 0;
+    const table = element('table');
+    table.setAttribute('aria-label', 'เหตุการณ์จากรายงาน');
+    const header = table.createTHead().insertRow();
+    const columns = {
+      detected_at: 'เวลาตรวจพบ', event_id: 'รหัสเหตุการณ์', plate_number: 'ทะเบียน', province: 'จังหวัด',
+      vehicle_type: 'ประเภทรถ', camera_id: 'กล้อง', area_id: 'พื้นที่', validation_status: 'ผลตรวจสอบ',
+    };
+    for (const title of Object.values(columns)) {
+      const cell = element('th', title);
+      cell.scope = 'col';
+      header.append(cell);
+    }
+    const body = table.createTBody();
+    scroller.append(table);
+    const pagination = element('div', '', 'detection-pagination');
+    const back = element('button', 'ก่อนหน้า', 'secondary');
+    const next = element('button', 'ถัดไป', 'secondary');
+    pagination.append(back, next);
+    region.append(scroller, pagination);
+    const tag = params.get('source_type') === 'MP4' ? 'MP4 Testing · TEST DATA' : 'IP Camera';
+    workspace.replaceChildren(title, destination, element('p', tag), state, region);
+    let offset = 0;
+    let nextOffset;
+    async function readPage() {
+      next.disabled = back.disabled = true;
+      state.hidden = false;
+      state.textContent = 'กำลังโหลดเหตุการณ์จาก PostgreSQL…';
+      body.replaceChildren();
+      params.set('offset', String(offset));
+      try {
+        const response = await fetch(url + '/report-events?' + params, { cache: 'no-store' });
+        if (!response.ok) {
+          state.textContent = 'โหลดเหตุการณ์จากรายงานไม่ได้';
+          return;
+        }
+        const page = await response.json();
+        for (const item of page.items) {
+          const row = body.insertRow();
+          for (const key of Object.keys(columns)) {
+            row.insertCell().textContent = key === 'detected_at'
+              ? new Date(item[key]).toLocaleString('th-TH', {timeZone: 'Asia/Bangkok'})
+              : item[key] ?? '—';
+          }
+        }
+        state.hidden = page.items.length > 0;
+        state.textContent = 'ไม่มีเหตุการณ์ตรงกับตัวกรอง';
+        nextOffset = page.next_offset;
+        next.disabled = nextOffset === null;
+        back.disabled = offset === 0;
+      } catch {
+        state.textContent = 'ติดต่อ Backend รายละเอียดเหตุการณ์ไม่ได้';
+      }
+    }
+    back.addEventListener('click', () => { offset = Math.max(0, offset - 50); void readPage(); });
+    next.addEventListener('click', () => { offset = nextOffset; void readPage(); });
+    void readPage();
   }
 
   function message(id, value) {
@@ -71,10 +145,12 @@
   const eventPath = (event) => '/' + encodeURIComponent(event.id);
   function imageView(event, kind, label, thumbnail = false) {
     const wrapper = element('div', '', thumbnail ? 'log-thumb' : 'log-image');
-    const canLoad = event[kind + '_image_url'] || (thumbnail && event.history_origin === 'csv');
-    const placeholder = element('span', canLoad ? 'กำลังโหลดภาพ…' : 'ไม่มีภาพ');
+    const evidencePath = '/api/detection-logs' + eventPath(event) + '/evidence/' + kind;
+    const imagePath = event[kind + '_image_url'] === evidencePath
+      || (thumbnail && event.history_origin === 'csv') ? evidencePath : null;
+    const placeholder = element('span', imagePath ? 'กำลังโหลดภาพ…' : 'ไม่มีภาพ');
     wrapper.append(placeholder);
-    if (!canLoad) return wrapper;
+    if (!imagePath) return wrapper;
     const image = element('img');
     image.alt = label;
     image.loading = thumbnail ? 'lazy' : 'eager';
@@ -98,8 +174,16 @@
       byId('zoom-image').src = image.src;
       byId('image-dialog').showModal();
     });
-    image.src = url + eventPath(event) + '/evidence/' + kind;
+    image.src = api + imagePath;
     return wrapper;
+  }
+
+  function renderEvidenceImages(item) {
+    byId('event-images').replaceChildren(...[['full', 'ภาพเต็ม'], ['crop', 'ภาพป้ายทะเบียน']].map(([kind, label]) => {
+      const area = element('div');
+      area.append(element('h3', label), imageView(item, kind, label));
+      return area;
+    }));
   }
 
   function formParams() {
@@ -199,12 +283,7 @@
       const response = await fetchResult(eventPath(event), AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]));
       const item = await response.json();
       if (controller.signal.aborted || selected !== item.id) return;
-      const captions = [['full', 'ภาพเต็ม'], ['crop', 'ภาพป้ายทะเบียน']];
-      byId('event-images').replaceChildren(...captions.map(([kind, label]) => {
-        const area = element('div');
-        area.append(element('h3', label), imageView(item, kind, label));
-        return area;
-      }));
+      renderEvidenceImages(item);
       const fields = [
         ['ลำดับ / Event ID', '#' + item.order + ' · ' + item.id], ['เวลารับเฟรม', dateText(item.detected_at)],
         ['แหล่งข้อมูลประวัติ', {csv: 'CSV สำรอง', sqlite: 'SQLite', postgresql: 'PostgreSQL'}[item.history_origin]],
@@ -389,6 +468,10 @@
       const response = await fetchResult(eventPath(current.item), AbortSignal.timeout(4000));
       const item = await response.json();
       if (current !== evidenceStatus || selected !== item.id) return;
+      if (['full', 'crop'].some((kind) => item[kind + '_upload_status'] === 'COMPLETED'
+          && current.item[kind + '_upload_status'] !== 'COMPLETED')) {
+        renderEvidenceImages(item);
+      }
       current.item = item;
       for (const kind of ['full', 'crop']) {
         current.cells[kind].textContent = VehicleOwners.uploadStatus(item[kind + '_upload_status']) || '—';

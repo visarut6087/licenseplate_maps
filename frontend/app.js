@@ -8,6 +8,7 @@ let selectedEvent = null, recentOwnerCells = [];
 const owners = new VehicleOwners();
 const cards = new Map();
 let savedCameras = [], savedSignature = '', savedRetryAt = 0;
+const startingCameras = new Map();
 const statuses = {starting:'กำลังเปิด',running:'กำลังทำงาน',seeking:'กำลังเลื่อนวิดีโอ',reconnecting:'กำลังเชื่อมต่อใหม่',finished:'เล่นจบแล้ว',stopped:'หยุดแล้ว',error:'เกิดข้อผิดพลาด'};
 const text = (tag, value, className) => {const el=document.createElement(tag);el.textContent=value;if(className)el.className=className;return el;};
 const formatTime = value => {const seconds=Math.max(0,Math.floor(Number(value)||0));const h=Math.floor(seconds/3600);const m=Math.floor(seconds%3600/60);const s=seconds%60;return h?`${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`:`${m}:${String(s).padStart(2,'0')}`;};
@@ -20,6 +21,7 @@ function notice(message=''){$('notice').textContent=message;$('notice').hidden=!
 const liveGrid = videoMode ? null : new LiveGrid({
   apiBase: API,
   owners,
+  startCamera: connectSavedCamera,
   changeSource: async (id, operation) => {
     await api('/api/sources/' + id + (operation === 'remove' ? '/remove' : ''), { method: 'DELETE' });
     await refresh();
@@ -76,6 +78,22 @@ async function loadSavedCameras(){
     renderSavedCameras();
   }catch{}
 }
+function connectSavedCamera(cameraId) {
+  if (startingCameras.has(cameraId)) return startingCameras.get(cameraId);
+  const request = (async () => {
+    try {
+      const updated = await api('/api/camera-registry/' + cameraId + '/start', {method:'POST'});
+      savedCameras = savedCameras.map(camera => camera.id === updated.id ? updated : camera);
+      await refresh();
+    } catch (error) {
+      notice(error.message);
+    } finally {
+      startingCameras.delete(cameraId);
+    }
+  })();
+  startingCameras.set(cameraId, request);
+  return request;
+}
 function renderSavedCameras(){
   const inactive=savedCameras.filter(camera=>!sources.some(source=>source.id===camera.source_id&&!['stopped','error'].includes(source.status)));
   const signature=JSON.stringify(inactive);
@@ -90,12 +108,7 @@ function renderSavedCameras(){
     const button=text('button','เชื่อมต่อ','secondary');
     button.onclick=async()=>{
       button.disabled=true;
-      try{
-        const updated=await api('/api/camera-registry/'+camera.id+'/start',{method:'POST'});
-        savedCameras=savedCameras.map(item=>item.id===updated.id?updated:item);
-        notice();
-        await refresh();
-      }catch(error){notice(error.message);}
+      try{await connectSavedCamera(camera.id);}
       finally{button.disabled=false;}
     };
     row.append(label,button);
@@ -125,6 +138,10 @@ function showEvent(event){
   const vehicleLabel = VehicleOwners.vehicleDisplay(event) +
     (Number.isFinite(classifierScore) ? ' · ' + (classifierScore * 100).toFixed(1) + '%' : '');
   const details=[text('strong',VehicleOwners.plateDisplay(event),'plate plate-display'),text('span',vehicleLabel),text('span',new Date(event.detected_at).toLocaleString('th-TH',{timeZone:'Asia/Bangkok',hour12:false}),'muted')];
+  const registryStatus = text('span', owners.status(event), 'muted');
+  registryStatus.id = 'selected-registry-status';
+  registryStatus.setAttribute('role', 'status');
+  details.push(registryStatus);
   if(Number.isFinite(event.media_seconds))details.push(text('span','วินาทีที่ '+event.media_seconds.toFixed(2),'muted'));
   for (const [kind, label] of [['full', 'ภาพเต็ม'], ['crop', 'ภาพป้ายทะเบียน']]) {
     const status = VehicleOwners.uploadStatus(event[kind + '_upload_status']);
@@ -138,6 +155,11 @@ function showEvent(event){
 }
 function renderRecentOwners() {
   for (const [event, cell] of recentOwnerCells) owners.renderRegistrant(cell, event);
+  const registryStatus = $('selected-registry-status');
+  if (registryStatus && selectedEvent) {
+    const status = owners.status(selectedEvent);
+    if (registryStatus.textContent !== status) registryStatus.textContent = status;
+  }
 }
 function renderEvents(){
   const kind=videoMode?'video':'camera';const allowed=new Set(sources.filter(s=>s.kind===kind).map(s=>s.id));
@@ -178,6 +200,28 @@ function renderEvents(){
   }
   else{selectedEvent=null;$('full-image').hidden=$('crop-image').hidden=true;$('full-empty').hidden=$('crop-empty').hidden=false;$('event-id').textContent='ยังไม่มีรายการ';$('event-detail').replaceChildren(text('span','เลือกทะเบียนในรายการเพื่อดูภาพคู่กัน','muted'));}
 }
-async function refresh(){if(busy)return;busy=true;try{const [health,newSources,newEvents]=await Promise.all([api('/api/health'),api('/api/sources'),api('/api/events?limit=100')]);sources=newSources;events=newEvents;document.dispatchEvent(new CustomEvent('plate:connection',{detail:true}));$('model-status').textContent=health.models.ready?'โมเดลพร้อมใช้งาน':health.models.loading?'กำลังโหลดโมเดล':health.models.error||'โมเดลยังไม่ถูกโหลด';renderSources();renderEvents();void loadSavedCameras();}catch(err){document.dispatchEvent(new CustomEvent('plate:connection',{detail:false}));liveGrid?.update(sources,savedCameras,events,false);}finally{busy=false;}}
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    const [health, newSources, newEvents] = await Promise.all([
+      api('/api/health').catch(() => null), api('/api/sources'), api('/api/events?limit=100').catch(() => events),
+    ]);
+    sources = newSources;
+    events = newEvents;
+    document.dispatchEvent(new CustomEvent('plate:connection', {detail:true}));
+    const models = health?.models;
+    $('model-status').textContent = !models ? 'ตรวจสถานะโมเดลไม่ได้'
+      : models.ready ? 'โมเดลพร้อมใช้งาน' : models.loading ? 'กำลังโหลดโมเดล' : models.error || 'โมเดลยังไม่ถูกโหลด';
+    renderSources();
+    renderEvents();
+    void loadSavedCameras();
+  } catch {
+    document.dispatchEvent(new CustomEvent('plate:connection', {detail:false}));
+    liveGrid?.update(sources, savedCameras, events, false);
+  } finally {
+    busy = false;
+  }
+}
 refresh();setInterval(refresh,1000);
 if(videoMode)setInterval(()=>{for(const source of sources){const card=cards.get(source.id);if(card&&source.frames>0&&source.status==='running')loadFrame(card,source);}},200);

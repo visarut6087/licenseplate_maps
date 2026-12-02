@@ -1,7 +1,13 @@
 import sqlite3
+from contextlib import nullcontext
+from hashlib import sha256
+from threading import Event
 from types import SimpleNamespace
 
-from backend.postgres_runtime import configure_event_outbox, enqueue_triggers, projection, required_runtime_grants
+from backend.image_storage import StorageAPIError
+from backend.postgres_runtime import (PostgresStorage, configure_event_outbox, enqueue_triggers,
+                                      projection, required_runtime_grants)
+from backend.storage import Storage
 from backend.vehicle_registry.event_lookup import EventRegistryLookup
 
 
@@ -86,3 +92,37 @@ def test_pending_postgresql_lookup_never_returns_unverified_owner():
     [result] = lookup.event_results(['fixture'])
     assert result['registration_status'] == 'REVIEW'
     assert result['verification_pending'] and result['owner'] is None
+
+
+def test_retention_keeps_backup_until_postgres_and_remote_agree(tmp_path):
+    storage = Storage(tmp_path)
+    content = b'\xff\xd8\xfffixture\xff\xd9'
+    local_image = tmp_path / 'full.jpg'
+    local_image.write_bytes(content)
+    digest = sha256(content).hexdigest()
+    with storage.connect() as db:
+        db.execute("""INSERT INTO local_image_queue(event_id,kind,local_path,file_size,sha256,status,file_id)
+            VALUES ('event-a','full','full.jpg',?,?,'COMPLETED','file-a')""", (len(content), digest))
+    row = ('event-a', 'full', 'full.jpg', 'file-a', len(content), digest, 'detection/full_images/full.jpg')
+    expired = []
+
+    def execute(query, params):
+        assert 'uploaded_at <=' in query and params == (15,)
+        return SimpleNamespace(fetchall=lambda: expired)
+
+    def unavailable(*_):
+        raise StorageAPIError('fixture offline')
+
+    runtime = SimpleNamespace(root=tmp_path, connect=storage.connect, stop=Event(),
+                              pool=SimpleNamespace(connection=lambda: nullcontext(SimpleNamespace(execute=execute))),
+                              image_worker=SimpleNamespace(read_remote=unavailable))
+    PostgresStorage.prune_staged_images(runtime)
+    assert local_image.exists()
+    expired.append(row)
+    PostgresStorage.prune_staged_images(runtime)
+    assert local_image.exists()
+    runtime.image_worker.read_remote = lambda *_: content
+    PostgresStorage.prune_staged_images(runtime)
+    assert not local_image.exists()
+    with storage.connect() as db:
+        assert db.execute('SELECT staging_pruned FROM local_image_queue').fetchone() == (1,)

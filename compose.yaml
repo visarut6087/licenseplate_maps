@@ -12,11 +12,13 @@ services:
       RESULTS_DIR: /data/results
       UPLOADS_DIR: /data/uploads
       CAMERA_CONFIGS_DIR: /data/camera-configs
+      MAP_DIR: /data/Map
       HF_HOME: /data/huggingface
     volumes:
       - results:/data/results
       - uploads:/data/uploads
       - camera_configs:/data/camera-configs
+      - map_data:/data/Map
       - huggingface:/data/huggingface
       - ocr_base:/app/model/ocr-base
     ports:
@@ -108,6 +110,7 @@ volumes:
   results:
   uploads:
   camera_configs:
+  map_data:
   huggingface:
   ocr_base:
   pgdata:

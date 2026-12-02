@@ -93,14 +93,24 @@ def test_restart_retry_idempotency_proxy_and_csv(tmp_path, monkeypatch):
         response = client.get(path)
         assert response.content == (root / event['full_image']).read_bytes()
         assert response.headers['Content-Type'] == 'image/jpeg'
+        assert response.headers['X-Evidence-Source'] == 'storage'
         assert response.headers['Cache-Control'] == 'no-store'
         assert client.get(path, headers={'Origin': 'https://example.org'}).status_code == 403
         adapter.offline = True
-        assert client.get(path).status_code == 200
+        assert client.get(path).headers['X-Evidence-Source'] == 'local'
         (root / event['full_image']).unlink()
         assert client.get(path).status_code == 503
         adapter.offline = False
         assert client.get(path).content == response.content
+        references = {kind: storage.image_queue.completed(event['id'], kind) for kind in ('full', 'crop')}
+        storage.remote_image_reference = lambda event_id, kind: references.get(kind) if event_id == event['id'] else None
+        with closing(storage.connect()) as db, db:
+            db.execute('UPDATE local_image_queue SET object_path=NULL, file_id=NULL WHERE event_id=?', (event['id'],))
+        (root / event['crop_image']).unlink()
+        for kind in ('full', 'crop'):
+            remote = client.get(path.rsplit('/', 1)[0] + '/' + kind)
+            assert remote.headers['X-Evidence-Source'] == 'storage'
+            assert remote.content == adapter.files[references[kind][1]]
 
 
 def test_reservations_recover_expired_jobs_and_review_path(tmp_path):

@@ -178,7 +178,7 @@ def test_lookup_for_each_event_with_exact_match_and_private_storage(registry):
             status_display='พบทะเบียน',
             rg_id='123', registered_plate='กข 111', owner_name='Video owner', position='Fixture position',
             unit_name='Fixture unit', brand='Fixture brand', model='Fixture model', color='Fixture color',
-            province_code='011', has_vehicle_image=True, has_license_file=False, has_tax_file=None)
+            province_code='011', rg_owner=None, has_vehicle_image=True, has_license_file=False, has_tax_file=None)
         assert vehicle['checked_at'].endswith('+07:00')
         for record in events:
             assert rows[record['id']]['source_id'] == record['source_id']
@@ -192,8 +192,9 @@ def test_lookup_for_each_event_with_exact_match_and_private_storage(registry):
         assert client.get(EVENTS, params=query).json()[0]['owner']['biog_name'] == 'Video owner'
         assert client.get(EVENTS, params={'event_id': '../invalid'}).status_code == 422
         assert client.get(EVENTS, params=query).headers['cache-control'] == 'no-store'
-        for route in ('/api/events', '/api/detection-logs', '/api/detection-logs/' + events[0]['id'],
-                      '/api/results/' + events[0]['json_file'], '/api/export.csv'):
+        detail = client.get('/api/detection-logs/' + events[0]['id']).json()
+        assert detail['registry_snapshot']['owner']['biog_name'] == 'Video owner'
+        for route in ('/api/events', '/api/results/' + events[0]['json_file'], '/api/export.csv'):
             body = client.get(route).text
             assert all(value not in body for value in ('Video owner', 'Camera owner', 'Fixture unit', KEY))
         assert len(client.get('/api/events').json()) == len(events)
@@ -269,7 +270,7 @@ def test_one_lookup_before_consensus_promotes_same_event_without_exposing_owner(
         row = wait_for_result(client, [event], ['REVIEW'])[event['id']]
         assert row['verification_pending'] and row['ocr_consensus_status'] == 'PENDING'
         assert row['registry_match_status'] == 'EXACT_MATCH' and row['owner'] is None
-        assert client.get('/api/detection-logs', params={'scope': 'passed'}).json()['items'][0]['id'] == event['id']
+        assert not client.get('/api/detection-logs', params={'scope': 'passed'}).json()['items']
         assert not storage.list() and not read_snapshot(storage.root / 'all.csv')
         assert client.get('/api/results/' + event['json_file']).status_code == 404
         submit_consensus_frame(manager, source, '6 กล 453', 2)
@@ -524,11 +525,9 @@ def test_late_response_stays_with_original_event_while_the_queue_grows(registry,
                 (new['id'], new['order'], 'PENDING'), (first['id'], first['order'], 'PENDING'),
             ]
             page = client.get('/api/detection-logs', params={'scope': 'passed'}).json()
-            assert [item['id'] for item in page['items']] == [other['id'], new['id'], first['id']]
-            assert client.get('/api/detection-logs/revision').json()['sequence'] == other['order']
-            detail = client.get('/api/detection-logs/' + first['id']).json()
-            assert detail['order'] == first['order']
-            assert detail['registration_status'] == 'PENDING' and detail['validation_status'] == 'VALID'
+            assert not page['items']
+            assert client.get('/api/detection-logs/revision').json()['sequence'] == 0
+            assert client.get('/api/detection-logs/' + first['id']).status_code == 404
             assert client.get('/api/detection-logs/' + first['id'] + '/evidence/full').status_code == 200
             assert client.get('/api/results/' + first['full_image']).status_code == 200
             assert client.get('/api/results/' + first['json_file']).status_code == 404
@@ -549,12 +548,12 @@ def test_late_response_stays_with_original_event_while_the_queue_grows(registry,
         assert records[new['id']]['owner']['rg_lnumber'] == SECOND
         assert records[other['id']]['owner']['rg_lnumber'] == THIRD
         assert len(storage.list()) == 3
-        page = client.get('/api/detection-logs', params={'scope': 'passed', 'through': page['through'],
-                                                        'indexed_through': page['indexed_through']}).json()
+        page = client.get('/api/detection-logs', params={'scope': 'passed'}).json()
         assert [(item['id'], item['order'], item['registration_status']) for item in page['items']] == [
             (other['id'], other['order'], 'MATCHED'), (new['id'], new['order'], 'MATCHED'),
             (first['id'], first['order'], 'MATCHED'),
         ]
+        assert page['items'][0]['registry_snapshot']['owner']['biog_name'] == 'Owner ' + THIRD
         assert assert_final_snapshot(storage, first, 'MATCHED')['order'] == first['order']
     assert upstream.calls == [(FIRST, 0), (SECOND, 0), (THIRD, 0)]
     assert_registry_csvs(storage, [first, new, other])
