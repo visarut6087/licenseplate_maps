@@ -8,29 +8,63 @@
 
 ```mermaid
 flowchart LR
-    Source["กล้อง IP / วิดีโอ MP4"] --> Backend["FastAPI · ตรวจจับรถและอ่านทะเบียน"]
-    Backend --> Staging["results/ · ภาพเต็ม + ภาพ crop (JPEG) และคิว SQLite"]
-    Staging -->|ซิงก์เหตุการณ์และข้อมูลอ้างอิงภาพ| Database["PostgreSQL · schema lpr"]
-    Staging -.->|เมื่อเปิด worker · HTTPS + X-API-Key| Storage["File Storage API"]
+    Source["กล้อง IP / วิดีโอ MP4"] --> Backend["FastAPI · YOLO → Classifier → Crop → OCR"]
+    Backend --> Staging["results/ · Full/Crop JPEG และคิว SQLite"]
+    Backend -->|ทะเบียนที่ผ่านเงื่อนไขค้นหา| Central["Central Vehicle Registry API"]
+    Central -->|สถานะและข้อมูลทะเบียน| Backend
+    Staging -->|ซิงก์เหตุการณ์ ผลค้น และข้อมูลอ้างอิงภาพ| Database["PostgreSQL · schema lpr"]
+    Staging -.->|Image worker · HTTPS + X-API-Key| Storage["File Storage API /api/v1"]
     Storage --> MinIO["MinIO · ไฟล์ภาพ"]
-    Storage -.->|file_id ผ่านคิวซิงก์| Database
-    UI["Frontend · Detection Logs"] -->|ขอประวัติและภาพหลักฐาน| Backend
-    Reports["Frontend · Reports & Analytics"] -->|ขอสถิติและส่งออกรายงาน| Backend
-    Backend -->|อ่านประวัติ| Database
-    Backend -.->|ดาวน์โหลดตาม file_id และตรวจ SHA-256| Storage
+    Storage -.->|file_id กลับมาที่ image worker| Staging
+    UI["Frontend · Live, Logs, Registry, Alerts, Reports"] -->|REST API / ภาพ JPEG| Backend
+    Backend -->|อ่านข้อมูลเหตุการณ์และสถิติ| Database
+    Backend -.->|เปิดหลักฐานด้วย file_id และตรวจ SHA-256| Storage
 ```
 
 Backend บันทึกภาพไว้ใน `results/` และซิงก์ข้อมูลเหตุการณ์ไปยัง PostgreSQL ที่ `10.104.7.68:5433` ฐานข้อมูล `licenseplate` เมื่อเปิด worker ระบบจะส่งภาพที่เข้าคิวไปยัง File Storage API และซิงก์ `file_id` กลับเข้า PostgreSQL เมื่อเปิดภาพจาก Detection Logs เบราว์เซอร์ขอรูปผ่าน Backend ซึ่งจะลองอ่านจาก Storage เมื่อมี worker และข้อมูลอ้างอิง จากนั้นใช้ JPEG ในเครื่องหากอ่านจาก Storage ไม่ได้
 
 เมื่อใช้ PostgreSQL พร้อม worker อัปโหลด ระบบเก็บ JPEG สำรองใน `results/` เป็นเวลา 15 วันหลังบันทึกการอัปโหลดสำเร็จ งานล้างไฟล์ทำงานทุกชั่วโมงและดาวน์โหลดภาพจาก Storage เพื่อตรวจ SHA-256 อีกครั้งก่อนลบสำเนาในเครื่อง ภาพที่ยังส่งไม่สำเร็จหรือยังยืนยันปลายทางไม่ได้จะเก็บไว้ พาธหลักและ `storage_file_id` อยู่ใน `lpr.event_images` และ Backend ใช้อ้างอิงนี้เปิดภาพหลังสำเนาหมดอายุ
 
-**สถานะวันที่ 2 ธันวาคม 2569** Backend ที่พอร์ต `8000` ตอบ `200 OK` และรายงาน PostgreSQL `READY`, Storage worker `RUNNING` และงานซิงก์ค้าง `0` API ของ Maps Management และ Vehicle Registration ตอบ `200 OK` โดยมีพื้นที่เปิดรับลงทะเบียน 1 พื้นที่ การทดสอบก่อนหน้าส่งภาพเต็มและภาพ crop ไป Storage API โดยตรงและดาวน์โหลดกลับมาเทียบ SHA-256 ผ่านทั้งคู่ ส่วนการทดสอบเหตุการณ์ใหม่จากกล้องหรือ MP4 จนถึงการเปิดภาพบนหน้าเว็บยังไม่ได้ยืนยันครบวงจร
-
 ระบบแยกประวัติ SQLite เดิมออกจากคิวซิงก์ PostgreSQL การตรวจย้อนหลังเมื่อ 27 พฤศจิกายน 2569 เคยพบประวัติเดิม 364 เหตุการณ์และภาพ 728 ไฟล์ ตัวเลขดังกล่าวเป็นผลตรวจของชุดข้อมูลในขณะนั้น ระบบเก็บคิวใน `results/index.sqlite3` และไม่ส่งประวัติเดิมขึ้น PostgreSQL หรือ Storage อัตโนมัติ
 
-Vehicle Registration อ่านข้อมูลจาก PostgreSQL ผ่าน API และตรวจพบว่า `registered_by` ในฐานจริงรองรับ `NULL` แล้ว ตามรูปแบบที่ Backend ใช้บันทึกรายการจากเว็บโดยไม่ระบุรหัสผู้ใช้
+## ผล Audit ระบบวันที่ 2 ธันวาคม 2569
 
-ตรวจล่าสุดวันที่ 2 ธันวาคม 2569 หน้า Reports & Analytics เรียก API ได้ `200 OK` โดยไม่ล็อกอิน และพบเหตุการณ์ `FINALIZED` 80 รายการใน PostgreSQL ณ เวลาที่ตรวจ ส่วน Alerts & Watchlist มีตารางและสิทธิ์ครบแล้ว แต่ Backend ที่พอร์ต `8000` ยังตอบ `503 alerts_unavailable` จนกว่าจะเริ่มใหม่เพื่อโหลด `ALERTS_ENABLED=true`
+ตรวจ branch `v.4` ที่ commit `f8efb27c` เทียบกับระบบที่รันบน Windows และบริการภายนอกที่ตั้งไว้ใน `.env` ตัวเลขด้านล่างเป็นภาพ ณ เวลาที่ตรวจ
+
+### ระบบที่มีและเส้นทางข้อมูล
+
+| ส่วนระบบ | การเชื่อมต่อและหน้าที่ |
+|---|---|
+| Frontend และ Backend | Windows ใช้เว็บที่ `127.0.0.1:5173` เรียก FastAPI ที่ `127.0.0.1:8000` สำหรับ Docker จะเผยแพร่เฉพาะพอร์ต Frontend บน loopback และพร็อกซี `/api/*` ไป Backend ผ่าน Unix socket ใน volume ภายใน เข้าใช้งานเครื่องปลายทางผ่าน SSH tunnel ได้ |
+| Live Monitoring และ MP4 Testing | Backend เปิดสตรีมกล้องหรือไฟล์ MP4 แล้วสร้าง preview และติดตามรถ งานตรวจจับทำใน Backend ส่วนหน้าเว็บขอ JPEG และผลล่าสุด การเปิดหน้าอื่นในเว็บจึงแยกจากวงจรทำงานของแหล่งภาพ |
+| OCR และการยืนยันทะเบียน | Detector หาตำแหน่งป้าย จากนั้น Classifier จำแนกประเภทบนแพตช์รอบป้าย ระบบตัดภาพอ่าน OCR ตรวจรูปแบบทะเบียน จังหวัด และความสอดคล้องหลายเฟรม เหตุการณ์ที่กำลังตรวจอาจขึ้น `PENDING` ก่อนอัปเดตด้วย Event ID เดิม |
+| PostgreSQL | Backend เชื่อม `10.104.7.68:5433` ฐาน `licenseplate` schema `lpr` ด้วย `verify-full` เก็บแหล่งภาพ, OCR attempts, เหตุการณ์, ผลตรวจทะเบียน, ทะเบียนชั่วคราว, แจ้งเตือน, audit และ metadata ภาพ คิว SQLite ในเครื่องช่วยพักงานซิงก์ระหว่าง PostgreSQL ขัดข้อง |
+| Vehicle Lookup | Backend ค้นทะเบียนผ่าน Central Vehicle Registry API ทาง HTTPS ส่วนประวัติการตรวจพบอ่านจากข้อมูลเหตุการณ์ที่บันทึก หน้า Live และ MP4 ใช้ API ผลตรวจทะเบียนตาม Event ID เพื่ออัปเดตผลเดิม |
+| Vehicle Registration และ Maps | ทะเบียน `VISITOR` อยู่ใน `lpr.area_vehicle_registrations` และเริ่มนับอายุ 24 ชั่วโมงเมื่ออนุมัติ พื้นที่อ้างอิง `lpr.areas` พิกัดหมุดพื้นที่อยู่ใน SQLite ที่ `Map/pins.sqlite3` ทะเบียนกล้องอยู่ใน `results/cameras.sqlite3` และไฟล์ข้อมูลเชื่อมต่อเข้ารหัสใน `camera-configs/` แผนที่ดึง tile จาก OpenStreetMap ส่วนค้นสถานที่ใช้ Photon |
+| ตรวจสิทธิ์เข้าพื้นที่และ Alerts | เมื่อเหตุการณ์จากกล้อง IP เข้าสู่ `FINALIZED` ครั้งแรก ระบบตรวจสิทธิ์ตามกล้องและพื้นที่ที่จับคู่ และประเมิน Watchlist, สถานะเข้าพื้นที่ หรือความขัดแย้งของ OCR ตามเงื่อนไขของแต่ละประเภท หน้า Alerts ใช้ดูรายการ หลักฐาน และเปลี่ยนสถานะ ส่วนการเพิ่มหรือแก้ Watchlist มี API |
+| File Storage และ Detection Logs | ภาพ JPEG Full/Crop ถูกพักในเครื่อง แล้ว image worker ส่งไป `https://10.104.4.61/api/v1/` ด้วย `X-API-Key` และตรวจใบรับรองตามค่า CA บันทึก `storage_file_id` และ SHA-256 ใน `lpr.event_images` หน้าเว็บเปิดภาพผ่าน Backend ซึ่งอ่าน Storage ก่อนและใช้ไฟล์สำรองในเครื่องได้เมื่อมีไฟล์ที่ตรวจสอบได้ |
+| Reports & Analytics | รวมตัวเลขจาก PostgreSQL แยก IP Camera กับ MP4 และเปิดรายการผ่าน Detection Logs ได้ ส่งออก CSV/XLSX และพิมพ์ PDF ผ่านเบราว์เซอร์ โดย audit การส่งออกใช้แหล่งที่มา `WEB` |
+
+API ภายในแอปใช้ขอบเขต loopback และตรวจ Host/Origin โดยไม่มีล็อกอินรายผู้ใช้ ระบบครอบด้านนอกควบคุมว่าใครเข้าถึงหน้าเว็บและ API ได้ การทดสอบส่ง Origin นอกค่าที่อนุญาตได้ HTTP 403
+
+### ผลทดสอบกับระบบจริง
+
+| การตรวจ | ผล |
+|---|---|
+| Backend และโมเดล | `/api/health` ตอบ `200 OK` PostgreSQL เป็น `READY` ทั้ง Vision และ OCR เป็น ready งานซิงก์และงานตรวจทะเบียนค้างเป็น 0 ทั้ง Registry worker และ Image worker ทำงาน |
+| กล้องและหน้าจอ | พบแหล่งกล้องหนึ่งรายการ `running` และอีกหนึ่งรายการ `reconnecting` กล้องที่ทำงานส่งทั้ง `/frame` และ `/preview` เป็น JPEG ได้ หน้าเว็บ, Camera Registry, Maps และ Vehicle Registration ตอบ 200 |
+| PostgreSQL | เชื่อม PostgreSQL 16 ผ่าน TLS 1.3 พบเหตุการณ์ `FINALIZED` 82 รายการ แยก IP Camera 2 และ MP4 80 ทดสอบ `INSERT` ใน `lpr.watchlists` ด้วยรายการจำลองใน transaction แล้ว rollback ตรวจซ้ำว่าไม่มีแถวทดสอบค้าง |
+| Central Registry | ค้นผ่าน Vehicle Lookup ด้วยทะเบียนจำลองได้ HTTP 200 และคืนผล 0 รายการ ทดสอบอ่านสถานะทะเบียนของเหตุการณ์ด้วย `event_id` ได้ HTTP 200 ผลที่สะสมใน SQL มี `MATCHED` 4, `NOT_REGISTERED` 5 และ `REVIEW` 73 |
+| ทะเบียนผู้มาติดต่อและ Alerts | พื้นที่เปิดใช้งาน 1 รายการและทะเบียนผู้มาติดต่อ `ACTIVE` 1 รายการ Alerts และ Watchlist ตอบ 200 โดยยอดแจ้งเตือนใหม่และ Watchlist เป็น 0 ไม่พบแถวใน `area_access_logs` ณ เวลาที่ตรวจ |
+| File Storage และ Detection Logs | ยืนยัน TLS และสิทธิ์แอปผ่าน `GET /api/v1/me` ดาวน์โหลด Full และ Crop จากเหตุการณ์เดียวกันโดยใช้ `file_id` จาก SQL ทั้งขนาดและ SHA-256 ตรงกัน API ของ Backend ตอบ 200 พร้อม `X-Evidence-Source: storage` ทั้งสองภาพ และ CSV ของ Detection Logs มี UTF-8 BOM |
+| Reports & Analytics | Traffic, ภาพรวม IP และภาพรวมสองแหล่งตอบ 200 ในการทดสอบซ้ำแบบทีละคำขอ ใช้เวลาประมาณ 2.5–4.2 วินาที ภาพรวมสองแหล่งเคยหมดเวลารอที่ 20 วินาทีหนึ่งครั้งตอนตรวจพร้อม API อื่น สาเหตุของความล่าช้ารอบแรกยังไม่ได้ยืนยัน |
+| Docker และ regression | ตรวจ Compose สำหรับ production ผ่าน และยืนยัน image Backend ใช้ Unix socket ทดสอบจากอิมเมจ Backend แล้วเชื่อม PostgreSQL ผ่าน TLS 1.3 และเรียก Storage `GET /api/v1/me` ได้ ชุดทดสอบล่าสุดผ่าน Backend 193 รายการและ Frontend 6 รายการ |
+
+### จุดที่ยังต้องยืนยัน
+
+- ภาพทั้งหมด 164 รายการ มี `COMPLETED` 160 และ `FAILED` 4 ภาพที่ล้มเหลวเป็น Full 2 และ Crop 2 จาก MP4 โดยมีรหัส `UPLOAD_OR_VERIFICATION_FAILED` พบไฟล์สำรองทั้ง 4 ในเครื่องที่ตรวจ และทดสอบเปิดคู่ Full/Crop ที่อัปโหลดไม่สำเร็จได้ HTTP 200 พร้อม `X-Evidence-Source: local` คิวปัจจุบันไม่มีภาพรอส่งหรือกำลังส่ง
+- ยังไม่มีตาราง `lpr.analytics_metric_samples` สำหรับประวัติ Online/Offline และ FPS รายงานจึงแสดง `NOT_COLLECTED` สำหรับข้อมูลส่วนนี้
+- การตรวจรอบนี้ใช้เหตุการณ์และภาพที่มีอยู่แล้ว จึงยังไม่ได้วัดการสร้างเหตุการณ์ใหม่จากกล้องหรือ MP4 ไปจนถึงการอัปโหลดภาพ การอนุมัติผู้มาติดต่อ หรือการสร้าง Alert จาก Watchlist บนเซิร์ฟเวอร์ปลายทาง
 
 ## ฟังก์ชันและหน้าจอ
 
