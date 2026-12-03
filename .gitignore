@@ -1,4 +1,4 @@
-# Local configuration, credentials and certificates
+# Local configuration and certificates
 .env
 .env.*
 !/.env.example
@@ -10,11 +10,11 @@
 *.pfx
 *.p12
 
-# Runtime data, evidence and database backups
-results/
-uploads/
-camera-configs/
-Map/
+# Application state, evidence and database backups
+/results/
+/uploads/
+/camera-configs/
+/Map/
 *.sqlite
 *.sqlite-*
 *.sqlite3
@@ -23,17 +23,18 @@ Map/
 *.db-*
 *.dump
 *.backup
+*.pgdump
 *.sql.gz
-*.mp4
-/development/videos/
 *.log
 *.log.*
 
-# Local deployment bundles and data prepared for migration
+# Local deployment bundles, imports and test media
 /dist/
 /migration-data/
+/development/videos/
+*.mp4
 
-# Local runtimes, dependencies and generated files
+# Local dependencies, caches and test output
 .venv/
 .python/
 .cache/
@@ -41,11 +42,18 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .pytest_tmp/
+/.pytest_tmp_*/
 node_modules/
 
-# Downloaded or generated model weights
+# Downloaded and generated model artifacts
 /model/ocr-base/
 *.pt
 *.pth
 *.safetensors
 *.onnx
+
+# Model assets already versioned with the application and development tools
+!/model/weights/detector.pt
+!/model/ocr/adapter_model.safetensors
+!/development/model-classify/best.pt
+!/development/model-classify/model.pt

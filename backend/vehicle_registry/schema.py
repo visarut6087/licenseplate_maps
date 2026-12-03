@@ -82,6 +82,7 @@ class Vehicle(BaseModel):
     make: str | None = None
     model: str | None = None
     color: str | None = None
+    vehicle_type: Literal['Car', 'Motorcycle'] | None = None
     has_document: bool | None = None
     documents_available: bool = False
     has_image: bool | None = None
@@ -118,6 +119,7 @@ class RegistrationOwner(BaseModel):
     rg_brand: str | None = None
     rg_model: str | None = None
     rg_color: str | None = None
+    vehicle_type: Literal['Car', 'Motorcycle'] | None = None
     rg_province: Scalar | None = None
     rg_owner: Scalar | None = None
     has_vehicle_image: bool | None = None

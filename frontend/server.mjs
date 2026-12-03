@@ -9,17 +9,30 @@ const types = new Map([
   ['.js', 'text/javascript; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
 ]);
+const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i;
+const hopHeaders = ['connection', 'keep-alive', 'proxy-connection', 'proxy-authenticate', 'proxy-authorization',
+  'te', 'trailer', 'transfer-encoding', 'upgrade'];
+const checkedHeaders = new Set(['host', 'origin', 'referer', 'sec-fetch-site', 'content-length']);
+
+function forwardedHeaders(input, request = false) {
+  const tokens = (input.connection || '').toLowerCase().split(',').map(name => name.trim());
+  const headers = { ...input };
+  for (const name of hopHeaders) delete headers[name];
+  for (const name of tokens) if (!request || !checkedHeaders.has(name)) delete headers[name];
+  if (request) {
+    for (const name of Object.keys(headers)) {
+      if (name === 'forwarded' || name.startsWith('x-forwarded-')) delete headers[name];
+    }
+  }
+  return headers;
+}
 
 function proxyApi(request, response, upstreamAddress) {
-  const headers = { ...request.headers };
-  for (const name of ['connection', 'upgrade', 'proxy-connection', 'forwarded', ...Object.keys(headers)
-    .filter(name => name.startsWith('x-forwarded-'))]) delete headers[name];
+  const headers = forwardedHeaders(request.headers, true);
   const upstream = http.request({
     ...upstreamAddress, method: request.method, path: request.url, headers,
   }, (result) => {
-    const resultHeaders = { ...result.headers };
-    for (const name of ['connection', 'transfer-encoding', 'keep-alive']) delete resultHeaders[name];
-    response.writeHead(result.statusCode, resultHeaders);
+    response.writeHead(result.statusCode, forwardedHeaders(result.headers));
     result.on('error', () => response.destroy());
     result.pipe(response);
   });
@@ -38,6 +51,13 @@ export function createFrontendServer({ backendPort = null, backendSocket = null 
   return http.createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Referrer-Policy', 'same-origin');
+    response.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    response.setHeader('Content-Security-Policy', "frame-ancestors 'self'; script-src 'self'; object-src 'none'; base-uri 'self'");
+    if (!localHost.test(request.headers.host || '')) {
+      response.writeHead(403).end('Forbidden');
+      return;
+    }
     try {
       const pathname = decodeURIComponent(request.url.split('?', 1)[0]);
       if (!pathname.startsWith('/') || /[\\:\x00-\x1f\x7f]/.test(pathname)

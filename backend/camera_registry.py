@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, ValidationError, field_validator, model_validator
 
-from .camera_configs import CameraConfigs, stream_uri
+from .camera_configs import CameraConfigs, camera_url, stream_uri
 
 log = logging.getLogger(__name__)
 SourceID = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{32}$')]
@@ -289,6 +289,10 @@ class Registry:
                 uri = self.configs.reveal(config)
             except (KeyError, ValueError, OSError):
                 raise HTTPException(503, 'Camera settings could not be opened. Re-enter the connection details if moved from another host.') from None
+            try:
+                camera_url(uri, allow_userinfo=True)
+            except ValueError:
+                raise HTTPException(422, 'Camera connection address is not allowed.') from None
             try:
                 source = self.manager.add(camera.name, uri, 'camera')
             except ValueError:

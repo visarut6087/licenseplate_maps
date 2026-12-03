@@ -94,7 +94,7 @@ def record_postgres_access(db, event, detected_at):
         return
     plate = normalized(event.get('plate_number'))
     province = event.get('province')
-    vehicle = event.get('vehicle_type')
+    vehicle = event.get('ocr_validation_vehicle_type', event.get('local_vehicle_type', event.get('vehicle_type')))
     plate_verified = bool(plate and vehicle in ('Car', 'Motorcycle')
                           and event.get('validation_status') == 'VALID'
                           and event.get('ocr_consensus_status') == 'CONFIRMED')

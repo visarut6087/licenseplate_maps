@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree
 from zipfile import ZipFile
@@ -140,13 +141,45 @@ def test_api_and_path_guard(tmp_path, monkeypatch):
         assert client.get('/api/health').json()['status'] == 'ok'
         assert client.get('/api/events').json() == []
         assert client.post('/api/cameras', json={'name':'test','url':'file:///secret'}).status_code == 422
+        assert client.post('/api/cameras', json={'name':'test','url':'http://127.0.0.1/'}).status_code == 422
+        assert client.post('/api/cameras', json={'name':'test','url':'http://169.254.169.254/'}).status_code == 422
         assert client.post('/api/videos', files={'file':('x.mp4', b'', 'video/mp4')}).status_code == 422
         assert client.post('/api/videos', files={'file':('x.exe', b'xx')}).status_code == 422
+        assert client.post('/api/videos', files={'file':('x.mp4', b'not an MP4', 'video/mp4')}).status_code == 422
         assert client.get('/api/sources/nope/frame').status_code == 404
         assert client.post('/api/sources/nope/seek', json={'seconds': 10}).status_code == 404
         assert client.get('/api/results/index.sqlite3').status_code == 404
         assert client.get('/api/results/..%2F..%2FREADME.md').status_code == 404
         assert client.get('/api/export.csv').content.startswith(b'\xef\xbb\xbf')
+        assert client.get('/api/health').headers['x-frame-options'] == 'SAMEORIGIN'
+
+
+def test_video_upload_limits_request_and_file_bytes(tmp_path, monkeypatch):
+    import backend.app as module
+
+    monkeypatch.setattr(module, 'UPLOADS', tmp_path / 'uploads')
+    monkeypatch.setattr(module, 'Storage', lambda: Storage(tmp_path / 'results'))
+    monkeypatch.setattr(module, 'MAX_UPLOAD', 128)
+    header = b'\x00\x00\x00\x10ftypisom\x00\x00\x00\x00'
+    with TestClient(module.app, base_url='http://localhost', client=('127.0.0.1', 50000)) as client:
+        def accept_source(_name, path, kind):
+            assert kind == 'video'
+            assert Path(path).read_bytes() == header
+            return SimpleNamespace(public=lambda: {'kind': kind})
+
+        monkeypatch.setattr(module.app.state.manager, 'add', accept_source)
+        assert client.post('/api/videos', files={'file': ('test.mp4', header)}).status_code == 201
+        assert client.post('/api/videos', files={'file': ('test.mp4', header + b'Z' * 130)}).status_code == 413
+        assert client.post('/api/videos', content=b'', headers={
+            'Content-Type': 'multipart/form-data; boundary=upload', 'Content-Length': '999999',
+        }).status_code == 413
+        assert client.post('/api/videos', content=iter([
+            b'--upload\r\nContent-Disposition: form-data; name="file"; filename="test.mp4"\r\n\r\n',
+            header + b'Z' * 70000, b'\r\n--upload--\r\n',
+        ]), headers={'Content-Type': 'multipart/form-data; boundary=upload'}).status_code == 413
+        assert client.post('/api/videos', files=[('file', ('test.mp4', header)),
+                                                 ('file', ('second.mp4', header))]).status_code == 422
+    assert len(list((tmp_path / 'uploads').iterdir())) == 1
 
 
 def test_xlsx_export_matches_csv_and_preserves_text(tmp_path, monkeypatch):

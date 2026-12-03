@@ -18,7 +18,6 @@
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   });
   const number = new Intl.NumberFormat('th-TH');
-  const percent = new Intl.NumberFormat('th-TH', { style: 'percent', maximumFractionDigits: 3 });
   let applied = formParams();
   let offset = 0, total = 0, ready = false, selected = null, through = null, indexedThrough = null;
   let listRequest, detailRequest;
@@ -138,10 +137,6 @@
       ? (value * 100).toFixed(1) + '%' : 'N/A';
   }
 
-  function ocrConfidence(event) {
-    return Number.isFinite(event.ocr_confidence) ? percent.format(event.ocr_confidence) : 'UNAVAILABLE';
-  }
-
   const eventPath = (event) => '/' + encodeURIComponent(event.id);
   function imageView(event, kind, label, thumbnail = false) {
     const wrapper = element('div', '', thumbnail ? 'log-thumb' : 'log-image');
@@ -225,8 +220,10 @@
       button.addEventListener('click', () => void loadDetail(ownerRows.find(([item]) => item.id === event.id)?.[0] || event, row));
       plate.append(button, element('small', VehicleOwners.provinceDisplay(event), 'plate-display'));
       const status = element('td');
-      const badge = element('span', statusText(event.validation_status), 'log-status');
-      badge.dataset.status = event.validation_status;
+      const displayStatus = event.display_status || event.validation_status;
+      const statusLabel = event.acceptance_source === 'CENTRAL' ? 'ยืนยันจากทะเบียนกลาง' : statusText(displayStatus);
+      const badge = element('span', statusLabel, 'log-status');
+      badge.dataset.status = displayStatus;
       status.append(badge);
       const thumbnail = element('td');
       thumbnail.append(imageView(event, 'crop', 'ภาพป้าย', true));
@@ -236,7 +233,7 @@
         vehicle.append(element('small', 'รูปแบบ OCR: ' + event.verified_vehicle_type));
       }
       row.append(order, element('td', dateText(event.detected_at)), plate,
-        vehicle, element('td', event.source_name || '—'), status, element('td', ocrConfidence(event)), thumbnail);
+        vehicle, element('td', event.source_name || '—'), status, thumbnail);
       const ownerCells = Array.from({ length: 6 }, () => element('td', '', 'owner-log-value'));
       ownerCells[1].colSpan = 2;
       row.append(...ownerCells);
@@ -289,7 +286,7 @@
         ['แหล่งข้อมูลประวัติ', {csv: 'CSV สำรอง', sqlite: 'SQLite', postgresql: 'PostgreSQL'}[item.history_origin]],
         ['ทะเบียน', item.plate_number], ['อักษรหมวด', item.characters], ['ตัวเลขทะเบียน', item.digits],
         ['จังหวัด', VehicleOwners.provinceDisplay(item)],
-        ['ความมั่นใจ OCR', ocrConfidence(item)], ['ประเภทรถ', VehicleOwners.vehicleDisplay(item)],
+        ['ประเภทรถ', VehicleOwners.vehicleDisplay(item)],
         ['ความมั่นใจประเภทรถ', classificationConfidence(item)], ['ที่มาของประเภทรถ', item.vehicle_type_source],
         ['ผล Classifier', item.classifier_vehicle_type || item.classifier_predicted_type],
         ['ประเภทตามรูปแบบ OCR', item.ocr_structure_type || item.verified_vehicle_type],
@@ -297,12 +294,13 @@
         ['เหตุผลการจำแนก', item.classification_reason],
         ['แหล่งภาพ', [item.source_name, item.source_kind === 'video' ? 'MP4' : item.source_kind === 'camera' ? 'กล้อง IP' : ''].filter(Boolean).join(' · ')],
         ['Source ID', item.source_id], ['ประเภทแหล่งภาพที่บันทึก', item.source_type],
-        ['สถานะ', statusText(item.validation_status)], ['เหตุผล', item.validation_reason], ['กฎ', item.validation_rule],
+        ['ผลตรวจ OCR', statusText(item.validation_status)], ['เหตุผล', item.validation_reason], ['กฎ', item.validation_rule],
       ];
+      if (item.acceptance_source === 'CENTRAL') fields.push(['ผลตรวจเหตุการณ์', 'ยืนยันจากทะเบียนกลาง']);
       if (Number.isFinite(item.province_match_score)) fields.push(['คะแนนความคล้ายชื่อจังหวัด',
         (item.province_match_score * 100).toFixed(1) + '%']);
       if (item.ocr_display_reason && item.ocr_display_reason !== item.validation_reason) {
-        fields.push(['เหตุผลที่อยู่ใน OCR History', item.ocr_display_reason]);
+        fields.push(['เหตุผลการประเมิน OCR', item.ocr_display_reason]);
       }
       if (item.ocr_confirmation === 'MULTI_FRAME' && Array.isArray(item.ocr_consensus_frames)) {
         fields.push(['การยืนยัน OCR', 'ผลตรงกันจากเฟรม ' + item.ocr_consensus_frames.join(', ')]);
@@ -366,7 +364,9 @@
     }
     const params = new URLSearchParams(applied);
     const scope = params.get('scope');
-    byId('events-heading').textContent = scope === 'passed' ? 'Main Detection Logs' : 'OCR History';
+    byId('events-heading').textContent = {
+      all: 'เหตุการณ์ทั้งหมด', passed: 'Main Detection Logs', review: 'OCR History',
+    }[scope];
     params.set('limit', String(limit));
     params.set('offset', String(start));
     if (pinned && through !== null) params.set('through', String(through));
@@ -389,7 +389,7 @@
       for (const type of ['VALID', 'INVALID', 'REVIEW']) byId('count-' + type.toLowerCase()).textContent = number.format(page.counts[type]);
       showRows(page.items);
       const empty = scope === 'passed'
-        ? 'ยังไม่มีผลที่ยืนยันด้วยคะแนน OCR หรือผลตรงกันจากสองเฟรม เลือกรอตรวจสอบเพื่อดู OCR History'
+        ? 'ยังไม่มีผลที่ผ่านเกณฑ์ OCR หรือยืนยันชื่อผู้ลงทะเบียนจากทะเบียนกลาง'
         : 'ไม่พบเหตุการณ์ตรงกับตัวกรอง';
       message('log-state', page.items.length ? '' : empty);
       byId('page-info').textContent = total ? number.format(start + 1) + '–' + number.format(start + page.items.length) + ' จาก ' + number.format(total) : '0 เหตุการณ์';
@@ -430,7 +430,7 @@
     void loadPage();
   });
   form.addEventListener('reset', () => {
-    applied = new URLSearchParams({ scope: 'passed' });
+    applied = new URLSearchParams({ scope: 'all' });
     void loadPage();
   });
   form.elements.scope.addEventListener('change', () => {

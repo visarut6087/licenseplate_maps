@@ -93,6 +93,33 @@ def test_detail_evidence_path_and_validation(logs_client):
     assert 'secret' not in client.get(LOGS + '/valid').text
 
 
+def test_scope_accepts_central_match_with_registrant_name(logs_client):
+    client, storage = logs_client
+    with storage.connect() as db:
+        for event_id, status, name in (
+            ('named', 'MATCHED', 'ผู้ลงทะเบียน ตัวอย่าง'),
+            ('unnamed', 'MATCHED', '  '),
+            ('ambiguous', 'REVIEW', 'ผู้ลงทะเบียน ตัวอย่าง'),
+        ):
+            insert_event(db, event_id, source='central-scope', validation_status='REVIEW',
+                         validation_reason='NO_CLASSIFICATION', registry={'status': status, 'owner_name': name})
+
+    query = {'source_id': 'central-scope'}
+    passed = client.get(LOGS, params=query | {'scope': 'passed', 'status': 'VALID'}).json()
+    assert passed['total'] == passed['counts']['VALID'] == 1
+    event, = passed['items']
+    assert (event['id'], event['display_status'], event['acceptance_source']) == ('named', 'VALID', 'CENTRAL')
+    assert event['validation_status'] == 'REVIEW'
+    detail = client.get(LOGS + '/named').json()
+    assert detail['acceptance_source'] == 'CENTRAL' and detail['validation_reason'] == 'NO_CLASSIFICATION'
+
+    review = client.get(LOGS, params=query | {'scope': 'review', 'status': 'REVIEW'}).json()
+    assert {event['id'] for event in review['items']} == {'unnamed', 'ambiguous'}
+    response = client.get(LOGS + '/export/csv', params=query | {'scope': 'passed'})
+    row, = csv.DictReader(io.StringIO(response.content.decode('utf-8-sig')))
+    assert (row['id'], row['validation_status'], row['display_status']) == ('named', 'REVIEW', 'VALID')
+
+
 def test_ocr_scopes_share_threshold_with_pagination_and_export(logs_client, monkeypatch):
     from backend import ocr_logging
     monkeypatch.setattr(ocr_logging, 'OCR_DISPLAY_THRESHOLD', .90)

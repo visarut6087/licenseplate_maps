@@ -7,15 +7,17 @@ from ipaddress import ip_address
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
-from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .config import CAMERA_CONFIGS, UPLOADS, MAX_UPLOAD, deployment_env
 from .camera_registry import Registry, router as camera_registry_router
+from .camera_configs import camera_url
 from .analytics import router as analytics_router
 from .reports import router as reports_router
 from .alerts import router as alerts_router
@@ -111,6 +113,10 @@ async def local_access(request: Request, call_next):
         return JSONResponse({'detail': 'local_access_only'}, status_code=403, headers={'Cache-Control': 'no-store'})
     response = await call_next(request)
     response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'same-origin'
+    response.headers['X-Frame-Options'] = 'SAMEORIGIN'
+    response.headers['Content-Security-Policy'] = "frame-ancestors 'self'"
     return response
 
 
@@ -165,21 +171,74 @@ def sources():
 
 @app.post('/api/cameras', status_code=201)
 def cameras(body: CameraRequest):
-    if urlsplit(body.url).scheme not in ('rtsp', 'rtsps', 'http', 'https'):
-        raise HTTPException(422, 'ใช้ URL แบบ rtsp://, rtsps://, http:// หรือ https://')
+    try:
+        camera_url(body.url, allow_userinfo=True)
+    except ValueError:
+        raise HTTPException(422, 'URL กล้องไม่ถูกต้องหรือปลายทางไม่ได้รับอนุญาต') from None
     try:
         return app.state.manager.add(body.name.strip(), body.url, 'camera').public()
     except ValueError as exc:
         raise HTTPException(409, str(exc))
 
 
-@app.post('/api/videos', status_code=201)
-async def videos(file: UploadFile = File(...)):
-    if Path(file.filename or '').suffix.lower() != '.mp4':
-        raise HTTPException(422, 'รองรับไฟล์ .mp4 เท่านั้น')
+class UploadTooLarge(MultiPartException):
+    pass
+
+
+async def bounded_upload(request: Request, limit: int):
+    received = 0
+    async for chunk in request.stream():
+        received += len(chunk)
+        if received > limit:
+            raise UploadTooLarge('MP4 upload exceeds the request limit.')
+        yield chunk
+
+
+def has_mp4_header(header: bytes):
+    # Accept file type after a leading padding box, within the bounded prefix.
+    offset = 0
+    while offset + 8 <= len(header):
+        size = int.from_bytes(header[offset:offset + 4], 'big')
+        box = header[offset + 4:offset + 8]
+        if box == b'ftyp':
+            return 16 <= size <= len(header) - offset
+        if box not in (b'free', b'skip', b'wide') or size < 8:
+            return False
+        offset += size
+    return False
+
+
+@app.post('/api/videos', status_code=201, openapi_extra={'requestBody': {
+    'required': True, 'content': {'multipart/form-data': {'schema': {
+        'type': 'object', 'required': ['file'],
+        'properties': {'file': {'type': 'string', 'format': 'binary'}},
+    }}},
+}})
+async def videos(request: Request):
+    if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'multipart/form-data':
+        raise HTTPException(422, 'ส่งไฟล์ .mp4 แบบ multipart/form-data')
+    limit = MAX_UPLOAD + 64 * 1024
+    length = request.headers.get('content-length')
+    if length is not None:
+        if not length.isascii() or not length.isdecimal() or len(length) > 18:
+            raise HTTPException(400, 'Invalid Content-Length.')
+        if int(length) > limit:
+            raise HTTPException(413, 'ไฟล์ใหญ่เกินกำหนด')
+    try:
+        form = await MultiPartParser(request.headers, bounded_upload(request, limit),
+                                     max_files=1, max_fields=0).parse()
+    except UploadTooLarge:
+        raise HTTPException(413, 'ไฟล์ใหญ่เกินกำหนด') from None
+    except MultiPartException:
+        raise HTTPException(422, 'ส่งไฟล์ .mp4 หนึ่งไฟล์ในช่อง file') from None
     path = UPLOADS / f'{uuid4().hex}.mp4'
     size = 0
     try:
+        file = form.get('file')
+        if (not isinstance(file, UploadFile) or Path(file.filename or '').suffix.lower() != '.mp4'
+                or not has_mp4_header(await file.read(4096))):
+            raise HTTPException(422, 'รองรับไฟล์ .mp4 เท่านั้น')
+        await file.seek(0)
         with path.open('wb') as output:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
@@ -193,7 +252,7 @@ async def videos(file: UploadFile = File(...)):
         path.unlink(missing_ok=True)
         raise
     finally:
-        await file.close()
+        await form.close()
 
 
 @app.delete('/api/sources/{source_id}')

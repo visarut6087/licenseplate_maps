@@ -1,5 +1,6 @@
+# Full backend runtime for Python 3.11 (API, PostgreSQL, vision and OCR).
+# setup.ps1 selects the Windows CUDA wheel and downloads OCR model artifacts separately.
 -r backend/requirements.txt
 
-# Test and verification tools
+# Backend regression tests. httpx comes from backend/requirements-core.txt.
 pytest>=9,<10
-httpx>=0.28,<1

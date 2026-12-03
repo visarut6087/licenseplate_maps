@@ -4,13 +4,17 @@ import base64
 import ctypes as ct
 import json
 import os
+import socket
 from ctypes import wintypes
+from ipaddress import ip_address
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .config import deployment_env
 
 
 SERVER_FORMAT = 'aes256gcm:'
@@ -52,13 +56,38 @@ def dpapi(value, decrypt=False):
         kernel.LocalFree(output.data)
 
 
-def stream_uri(url, username, password):
+def camera_url(url, *, allow_userinfo=False):
     parts = urlsplit(url)
     if (parts.scheme not in ('rtsp', 'rtsps', 'http', 'https') or not parts.hostname
-            or parts.username is not None or parts.fragment or '\\' in url
+            or (parts.username is not None and not allow_userinfo) or parts.fragment or '\\' in url
             or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)):
-        raise ValueError('Use a camera URL without embedded login details.')
+        raise ValueError('Invalid camera URL.')
     _ = parts.port  # Validate malformed and out-of-range ports.
+    host = parts.hostname.rstrip('.').casefold()
+    if not host or host == 'localhost' or host.endswith('.localhost'):
+        raise ValueError('Local camera host is not allowed.')
+    try:
+        address = ip_address(host)
+    except ValueError:
+        try:
+            socket.inet_aton(host)
+        except OSError:
+            pass
+        else:
+            raise ValueError('Use canonical IP address notation.') from None
+    else:
+        address = getattr(address, 'ipv4_mapped', None) or address
+        if address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast:
+            raise ValueError('Camera address is not allowed.')
+    allowed = {value.strip().rstrip('.').casefold()
+               for value in (deployment_env().get('CAMERA_ALLOWED_HOSTS') or '').split(',') if value.strip()}
+    if allowed and host not in allowed:
+        raise ValueError('Camera host is not allowed.')
+    return parts
+
+
+def stream_uri(url, username, password):
+    parts = camera_url(url)
     auth = f'{quote(username, safe="")}:{quote(password, safe="")}'
     return urlunsplit(parts._replace(netloc=f'{auth}@{parts.netloc}'))
 

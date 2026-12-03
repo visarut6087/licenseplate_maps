@@ -1,6 +1,7 @@
 FROM python:3.11-slim-bookworm
 
 ARG PYTORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+ARG SETUPTOOLS_REQUIREMENT=setuptools>=84.1,<86
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 
@@ -14,7 +15,8 @@ RUN apt-get update \
 
 COPY backend/requirements*.txt ./backend/
 RUN python -m pip install --index-url "$PYTORCH_INDEX_URL" 'torch>=2.6,<3' 'torchvision>=0.21,<1' \
-    && python -m pip install -r backend/requirements.txt
+    && python -m pip install "$SETUPTOOLS_REQUIREMENT" -r backend/requirements.txt \
+    && python -m pip check
 
 COPY backend/ ./backend/
 COPY model/weights/detector.pt ./model/weights/detector.pt

@@ -146,12 +146,15 @@ class Pipeline:
                 from peft import PeftModel
                 self.torch = torch
                 self.device = ('cuda' if torch.cuda.is_available() else 'cpu') if DEVICE == 'auto' else DEVICE
-                self.processor = AutoProcessor.from_pretrained(BASE_MODEL, local_files_only=True,
-                                                               use_fast=True, extra_special_tokens={})
+                self.processor = AutoProcessor.from_pretrained(
+                    BASE_MODEL, local_files_only=True, trust_remote_code=False,
+                    use_fast=True, extra_special_tokens={})
                 # The 2B base model does not fit in memory as float32 on typical Windows hosts.
                 base = AutoModelForImageTextToText.from_pretrained(
-                    BASE_MODEL, local_files_only=True, dtype=torch.float16, low_cpu_mem_usage=True)
-                self.ocr = PeftModel.from_pretrained(base, str(MODEL / 'ocr')).to(self.device).eval()
+                    BASE_MODEL, local_files_only=True, trust_remote_code=False, use_safetensors=True,
+                    dtype=torch.float16, low_cpu_mem_usage=True)
+                self.ocr = PeftModel.from_pretrained(base, str(MODEL / 'ocr'),
+                                                     local_files_only=True).to(self.device).eval()
                 self.ocr_ready, self.ocr_error = True, None
                 self.ready = self.vision_ready and self.ocr_ready
                 if self.ready:

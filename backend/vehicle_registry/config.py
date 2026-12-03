@@ -70,7 +70,7 @@ class CentralSettings:
         if mode == 'header' and not re.fullmatch(r'(?:x-[a-z0-9-]+|api-key|apikey)', header, re.I):
             raise ConfigurationError()
         fields = {'plate', 'province_code', 'registrant', 'position', 'organization', 'make', 'model', 'color',
-                  'has_document', 'has_image'} & Vehicle.model_fields.keys()
+                  'vehicle_type', 'has_document', 'has_image'} & Vehicle.model_fields.keys()
         if not isinstance(mapping, dict) or any(
             name not in fields or not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_]{1,80}', value)
             for name, value in mapping.items()

@@ -4,28 +4,90 @@
 
 โครงการแยก `backend/` (Python 3.11 และ FastAPI) กับ `frontend/` (HTML/CSS/JavaScript และ Node.js static server) ใช้ REST API และ JPEG polling โดยเปิดหน้าเว็บได้โดยตรงผ่านเซิร์ฟเวอร์ของโครงการ
 
-## Flow ล่าสุดของระบบ
+## Pipeline ทั้งระบบ
+
+อัปเดตตามซอร์สโค้ดวันที่ 3 ธันวาคม 2569 ครอบคลุมกล้อง IP, MP4 Testing, การตรวจทะเบียนกลาง, การจัดเก็บหลักฐาน, ทะเบียนผู้มาติดต่อ และหน้ารายงาน
 
 ```mermaid
 flowchart LR
-    Source["กล้อง IP / วิดีโอ MP4"] --> Backend["FastAPI · YOLO → Classifier → Crop → OCR"]
-    Backend --> Staging["results/ · Full/Crop JPEG และคิว SQLite"]
-    Backend -->|ทะเบียนที่ผ่านเงื่อนไขค้นหา| Central["Central Vehicle Registry API"]
-    Central -->|สถานะและข้อมูลทะเบียน| Backend
-    Staging -->|ซิงก์เหตุการณ์ ผลค้น และข้อมูลอ้างอิงภาพ| Database["PostgreSQL · schema lpr"]
-    Staging -.->|Image worker · HTTPS + X-API-Key| Storage["File Storage API /api/v1"]
-    Storage --> MinIO["MinIO · ไฟล์ภาพ"]
-    Storage -.->|file_id กลับมาที่ image worker| Staging
-    UI["Frontend · Live, Logs, Registry, Alerts, Reports"] -->|REST API / ภาพ JPEG| Backend
-    Backend -->|อ่านข้อมูลเหตุการณ์และสถิติ| Database
-    Backend -.->|เปิดหลักฐานด้วย file_id และตรวจ SHA-256| Storage
+    IP["กล้อง IP"] --> Capture["OpenCV · Capture worker"]
+    MP4["ไฟล์ MP4 ที่อัปโหลด"] --> Capture
+    Capture --> Preview["JPEG preview"]
+    Capture --> Vision["YOLO ตรวจป้าย · Classifier · Tracking"]
+    Vision --> OCR["Crop · OCR · ตรวจรูปแบบและยืนยันหลายเฟรม"]
+    OCR --> Staging["results/ · หลักฐาน Full/Crop และคิว SQLite"]
+    Staging -->|ทุกเหตุการณ์ที่มี plate_number| Lookup["Worker ค้นทะเบียนกลาง"]
+    Lookup --> Central["Central Vehicle Registry API"]
+    Central -->|ผลค้นและข้อมูลทะเบียน| Lookup
+    Lookup -->|อัปเดต Event ID เดิม| Staging
+    Staging -->|PostgreSQL outbox| Database["PostgreSQL · schema lpr"]
+    Staging -->|Image worker · HTTPS + X-API-Key| Storage["File Storage API /api/v1"]
+    Storage --> MinIO["MinIO · Full/Crop"]
+    Storage -->|file_id| Staging
+    Web["Frontend"] -->|REST API และ JPEG polling| API["FastAPI"]
+    API -->|ภาพสดและ MP4 preview| Preview
+    API -->|เหตุการณ์ ทะเบียนชั่วคราว แจ้งเตือนและสถิติ| Database
+    API -->|เปิดหลักฐานด้วย file_id จาก SQL| Storage
 ```
 
-Backend บันทึกภาพไว้ใน `results/` และซิงก์ข้อมูลเหตุการณ์ไปยัง PostgreSQL ที่ `10.104.7.68:5433` ฐานข้อมูล `licenseplate` เมื่อเปิด worker ระบบจะส่งภาพที่เข้าคิวไปยัง File Storage API และซิงก์ `file_id` กลับเข้า PostgreSQL เมื่อเปิดภาพจาก Detection Logs เบราว์เซอร์ขอรูปผ่าน Backend ซึ่งจะลองอ่านจาก Storage เมื่อมี worker และข้อมูลอ้างอิง จากนั้นใช้ JPEG ในเครื่องหากอ่านจาก Storage ไม่ได้
+| เส้นทาง | การทำงาน |
+|---|---|
+| เปิดเว็บและเรียก API | Windows เปิด Frontend ที่ `127.0.0.1:5173` และเรียก FastAPI ที่ `127.0.0.1:8000` ส่วน Docker เปิดเฉพาะ Frontend บน loopback และพร็อกซี `/api/*` ถึง Backend ผ่าน Unix socket ทั้งสองแบบใช้ `/api/health` ตรวจสถานะ Backend |
+| กล้อง IP และ MP4 | ใช้ Detector, Classifier, Tracking และ OCR ชุดเดียวกัน กล้อง IP เลือกเฟรมตามเวลาจริงและข้ามรอบได้เมื่องาน Vision ค้าง MP4 เลือกเฟรมตามเวลาในไฟล์ Backend ทำงานต่อเมื่อเปลี่ยนหน้าเว็บระหว่างที่แหล่งภาพยังเปิดอยู่ |
+| Live Monitoring และ MP4 Testing | หน้าเว็บอ่านภาพ JPEG และเหตุการณ์ล่าสุด เมื่อมีเลขทะเบียนที่กำลังตรวจ ระบบแสดง `PENDING` แล้วอัปเดตสถานะ ชื่อ หน่วยงาน และประเภทรถตาม Event ID เดิม |
+| Detection Logs และ Reports & Analytics | อ่านเหตุการณ์ที่บันทึกแล้วจาก PostgreSQL รวมข้อมูล OCR ผลค้นทะเบียน และข้อมูลอ้างอิงหลักฐานตาม Event ID มุมมองประวัติรองรับผ่านเกณฑ์ รอตรวจสอบ และทั้งหมด รายงานเลือกเหตุการณ์จากกล้อง IP เป็นค่าเริ่มต้นและเลือก MP4 แยกได้ |
+| Vehicle Lookup | ค้นทะเบียน ชื่อ หรือหน่วยงานผ่าน Central API และค้นประวัติจากเหตุการณ์ใน PostgreSQL เมื่อกรองด้วยกล้อง |
+| Maps Management และ Camera Management | ใช้ `results/cameras.sqlite3` เก็บทะเบียนกล้องและ `camera-configs/` เก็บข้อมูลเชื่อมต่อแบบเข้ารหัส สำหรับพื้นที่ใช้ `Map/pins.sqlite3` เก็บพิกัดหมุดและอ้างอิง `area_id` จาก `lpr.areas` |
+| Vehicle Registration | บันทึกทะเบียนรถผู้มาติดต่อใน `lpr.area_vehicle_registrations` และผูกกับพื้นที่ สิทธิ์เริ่มนับ 24 ชั่วโมงจากเวลาอนุมัติ และเก็บประวัติหลังหมดอายุหรือเพิกถอน |
+| Area Access และ Alerts & Watchlist | เมื่อเหตุการณ์จากกล้อง IP เข้าสู่ขั้นสรุปครั้งแรก ระบบใช้ผล OCR ที่ผ่านเกณฑ์และข้อมูลกล้อง/พื้นที่ตรวจสิทธิ์เข้าพื้นที่และกฎเฝ้าระวังตามเงื่อนไข เหตุการณ์ MP4 ใช้สำหรับการทดสอบและแสดงในประวัติ |
+
+Backend บันทึกเหตุการณ์ไปยัง PostgreSQL ฐานข้อมูล `licenseplate` ใน schema `lpr` ผ่านคิวซิงก์ ข้อมูลแหล่งภาพและการอ่าน OCR อยู่ใน `capture_sources` และ `ocr_attempts` เหตุการณ์และผลค้นทะเบียนอยู่ใน `plate_events` และ `vehicle_event_registry` ส่วนข้อมูลอ้างอิงภาพอยู่ใน `event_images` งานอัปโหลดภาพและงานค้นทะเบียนทำงานแยกกัน
+
+เมื่อเปิด worker อัปโหลด ระบบส่งภาพเต็มและภาพป้ายผ่าน File Storage API ไป MinIO แล้วซิงก์ `storage_file_id` และ SHA-256 เข้า PostgreSQL เมื่อเปิดหลักฐานจากหน้าเว็บ Backend ใช้ข้อมูลอ้างอิงจาก SQL เปิดภาพจาก Storage และใช้ JPEG ในเครื่องเป็นสำเนาสำรองเมื่อภาพจาก Storage ยังเปิดไม่ได้
 
 เมื่อใช้ PostgreSQL พร้อม worker อัปโหลด ระบบเก็บ JPEG สำรองใน `results/` เป็นเวลา 15 วันหลังบันทึกการอัปโหลดสำเร็จ งานล้างไฟล์ทำงานทุกชั่วโมงและดาวน์โหลดภาพจาก Storage เพื่อตรวจ SHA-256 อีกครั้งก่อนลบสำเนาในเครื่อง ภาพที่ยังส่งไม่สำเร็จหรือยังยืนยันปลายทางไม่ได้จะเก็บไว้ พาธหลักและ `storage_file_id` อยู่ใน `lpr.event_images` และ Backend ใช้อ้างอิงนี้เปิดภาพหลังสำเนาหมดอายุ
 
 ระบบแยกประวัติ SQLite เดิมออกจากคิวซิงก์ PostgreSQL การตรวจย้อนหลังเมื่อ 27 พฤศจิกายน 2569 เคยพบประวัติเดิม 364 เหตุการณ์และภาพ 728 ไฟล์ ตัวเลขดังกล่าวเป็นผลตรวจของชุดข้อมูลในขณะนั้น ระบบเก็บคิวใน `results/index.sqlite3` และไม่ส่งประวัติเดิมขึ้น PostgreSQL หรือ Storage อัตโนมัติ
+
+### ตั้งแต่ OCR จนถึงหน้าเว็บ
+
+```mermaid
+sequenceDiagram
+    participant V as Vision / OCR
+    participant Q as SQLite และผลชั่วคราว
+    participant C as Central Registry
+    participant S as File Storage API
+    participant D as PostgreSQL
+    participant A as FastAPI
+    participant W as Live / Detection Logs
+    V->>Q: เก็บผลอ่านและภาพ Full/Crop
+    par ค้นทะเบียนเมื่อมี plate_number
+        Q->>D: ซิงก์เหตุการณ์ PENDING
+        Q->>C: ค้น RG_LNUMBER
+        C-->>Q: ผลค้นและข้อมูลรถที่ได้รับ
+        Q->>D: สรุปผลด้วย Event ID เดิม
+    and อัปโหลดภาพเมื่อเปิด worker
+        Q->>S: อัปโหลด JPEG ผ่าน HTTPS
+        S-->>Q: file_id
+        Q->>D: ซิงก์รหัสอ้างอิงและ SHA-256
+    end
+    W->>A: ขอรายการล่าสุดหรือประวัติ
+    A->>D: อ่านเหตุการณ์และผลค้น
+    A-->>W: คืนข้อมูลให้แสดง
+    W->>A: ขอเปิด Full หรือ Crop
+    A->>S: ดาวน์โหลดด้วย file_id
+    S-->>A: JPEG สำหรับตรวจขนาดและ SHA-256
+    A-->>W: คืนภาพหลักฐาน
+```
+
+1. **รับภาพและเลือกผล** กล้อง IP และ MP4 ใช้ YOLO Detector, Classifier, Tracking และ OCR ชุดเดียวกัน Backend เก็บการอ่านแต่ละครั้งแยกจากเหตุการณ์ที่เลือกบันทึก และลดเหตุการณ์ซ้ำใน Track เดียวกัน
+2. **เตรียมข้อมูลทะเบียน** ตัวแยก OCR รวมหมวดอักษรกับตัวเลขและแยกจังหวัด แม้โมเดลจะคืนค่าแบบ `characters="สยท กรุงเทพมหานคร"` และ `plate_number="222"` ก็สามารถประกอบเป็น `สยท222` ได้เมื่อทั้งสองส่วนอ่านได้ชัดเจน เคสที่ได้เพียงตัวเลขจะคงผลตรวจไว้สำหรับตรวจสอบ
+3. **ค้นทะเบียนกลาง** เหตุการณ์ที่มี `plate_number` เข้าคิวแม้ Classifier ไม่คืนผล จังหวัดหาย หรือ OCR เป็น `REVIEW` Worker เทียบทะเบียนหลัง normalize และแยกผล **ตรงหนึ่งรายการ**, **ไม่พบ**, **ตรงหลายรายการ** หรือ **API ขัดข้อง** ผลตรงหนึ่งรายการพร้อมชื่อจะเข้า **ผ่านเกณฑ์** ใน Detection Logs ส่วนผลตรวจ OCR เดิมอยู่ในรายละเอียด
+4. **เลือกประเภทรถและบันทึก** ใช้ประเภทจาก Central เมื่อ API ส่งค่าที่รู้จัก จากนั้นใช้ประเภทจาก YOLO หรือรูปแบบ OCR ตามหลักฐาน เมื่อหลักฐานแยกไม่ได้ให้แสดง **ไม่ทราบประเภท** PostgreSQL เก็บผลค้นกับการประเมิน OCR แยกกันและเชื่อมภาพด้วย Event ID
+5. **แสดงผล** Live Monitoring เรียก `/api/events?limit=100` ประมาณทุกวินาที และเติมชื่อกับหน่วยงานจาก `/api/vehicle-registry/events` โดยใช้ Event ID หน้า MP4 ใช้เส้นทางเดียวกันและกรองเฉพาะแหล่ง MP4 ส่วน Detection Logs อ่านประวัติจาก SQL เปิดที่ **ทั้งหมด** และซ่อนช่องเปอร์เซ็นต์ OCR
+6. **ทะเบียนผู้มาติดต่อและแจ้งเตือน** เหตุการณ์จากกล้อง IP ที่สรุปครั้งแรกและเข้าเงื่อนไขกล้อง/พื้นที่จะนำไปตรวจสิทธิ์เข้าพื้นที่และ Watchlist เกณฑ์แสดงผลใน Detection Logs แยกจากเกณฑ์ตรวจสิทธิ์ ส่วน MP4 ใช้ทดสอบและแสดงในประวัติ
+
+เมื่อ PostgreSQL หรือ File Storage ตอบไม่ได้ งานที่รอซิงก์ยังอยู่ในคิว SQLite ดูจำนวนงานค้างจาก `/api/health` และดูสถานะอัปโหลดแยกสำหรับภาพเต็มกับภาพป้ายในรายละเอียดเหตุการณ์
 
 ## ผล Audit ระบบวันที่ 2 ธันวาคม 2569
 
@@ -110,7 +172,14 @@ Dashboard และ Central Integration แสดงสถานะ **Coming Soo
 
 เปิด PowerShell ที่โฟลเดอร์โปรเจกต์
 
-`requirements.txt` ที่ project root รวม runtime dependencies ของ backend/model และเครื่องมือทดสอบทั้งหมด สามารถติดตั้งด้วย `uv pip install --python .venv/Scripts/python.exe -r requirements.txt`
+| ไฟล์ dependency | ใช้สำหรับ |
+|---|---|
+| [requirements.txt](requirements.txt) | ชุดพัฒนา Python 3.11 รวม Backend, โมเดล และ `pytest` สำหรับ regression ติดตั้งด้วย `uv pip install --python .venv/Scripts/python.exe -r requirements.txt` |
+| [backend/requirements.txt](backend/requirements.txt) | Runtime เต็มของ Backend รวม API, PostgreSQL, PyTorch, Ultralytics และ OCR ใช้โดย `setup.ps1` และ Docker |
+| [backend/requirements-core.txt](backend/requirements-core.txt) | FastAPI, Pydantic, Starlette, OpenCV, PostgreSQL, TLS, HTTP client และส่งออก Excel ใช้กับ `setup.ps1 -CoreOnly` |
+| [backend/requirements-ocr.txt](backend/requirements-ocr.txt) | Transformers, Hugging Face Hub, PEFT, Accelerate, safetensors และ hf-xet สำหรับดาวน์โหลดและโหลด OCR |
+
+`setup.ps1` เลือก PyTorch CUDA 12.8 บน Windows ที่ตรวจพบ NVIDIA และดาวน์โหลด OCR base model แยกจากการติดตั้ง dependencies ส่วน Docker เลือกชุด PyTorch ตาม `compose.yaml` หรือ `compose.gpu.yaml` Frontend ใช้ Node.js 22+ และโมดูลมาตรฐานของ Node.js
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1
@@ -166,7 +235,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-frontend.ps1
 
 | ขั้นตอน | ชื่อในโปรเจกต์ | โมเดล/ไฟล์ | หน้าที่ |
 |---|---|---|---|
-| 1. ตรวจหาป้าย | `detector` | YOLO `model/weights/detector.pt` | ตรวจหาป้ายด้วย `YOLO_CONF` (ค่าเริ่มต้น `0.55`) และคืนกรอบ `box` |
+| 1. ตรวจหาป้าย | `detector` | YOLO `model/weights/detector.pt` | ตรวจหาป้ายด้วย `YOLO_CONF` (ค่าเริ่มต้น `0.60`) และคืนกรอบ `box` |
 | 2. จำแนกประเภทรถ | `classifier` | YOLO detect `model/classify/classify.pt` | ตรวจป้ายใน **crop รอบกรอบป้าย** (ขยาย `CLASSIFY_PATCH_MARGIN` px) และคืนผล Classifier ด้วย `CLASSIFY_CONF` (ค่าเริ่มต้น `0.75`) |
 | 3. แปลชื่อคลาส | `class_map` | `model/classify/class_map.json` | แปลหมายเลขคลาสของ `classify.pt` (0/1) เป็นรถยนต์/รถจักรยานยนต์ |
 | 4. ตัดภาพป้าย | `crop` | ไม่ใช้โมเดลเพิ่ม | ตัดภาพด้วย `box` จากข้อ 1 โดยไม่เรียก YOLO ซ้ำ |
@@ -193,31 +262,46 @@ flowchart LR
     CROP --> OQ
     OQ --> OCR["Typhoon OCR และ LoRA"]
     OCR --> VALIDATE["แยกทะเบียนและจังหวัด ตรวจรูปแบบและผล Classifier"]
-    VALIDATE -->|"เข้าเงื่อนไขค้นทะเบียน"| QUEUE["พักภาพหลักฐานและเข้าคิว"]
-    QUEUE --> REG["Worker ค้นทะเบียนกลาง"]
-    QUEUE --> WEB["ทะเบียนล่าสุดและ Detection Logs"]
-    VALIDATE -->|"บันทึกได้ทันที"| STORE["ผลฉบับสุดท้ายใน ocr.json และ SQLite"]
-    VALIDATE --> CONFIRM["ยืนยัน OCR จากเฟรมถัดไป"]
-    REG --> VERIFY["ตรวจผลทะเบียนและการยืนยัน OCR"]
+    VALIDATE --> SAVE["เก็บผล OCR และพักภาพหลักฐานของเหตุการณ์"]
+    SAVE --> PLATE{"มี plate_number หรือไม่"}
+    PLATE -->|มี| QUEUE["เข้าคิวค้นทะเบียน · PENDING"]
+    QUEUE --> REG["Worker ค้นและเทียบทะเบียนแบบตรงตัว"]
+    QUEUE --> WEB["ทะเบียนล่าสุดใน Live และ MP4"]
+    SAVE -->|กรณีต้องยืนยันหลายเฟรม| CONFIRM["ตรวจทะเบียนและจังหวัดจากเฟรมถัดไป"]
+    REG --> VERIFY["รวมผลค้นทะเบียนกับผล OCR เมื่อพร้อมสรุป"]
     CONFIRM --> VERIFY
+    PLATE -->|ไม่มี| STORE["บันทึกผลใน ocr.json และ SQLite"]
     VERIFY --> STORE
     STORE --> LOCALCSV["ไฟล์ CSV ในโฟลเดอร์ผลลัพธ์"]
-    STORE --> WEB
     STORE --> OWNER["API ผลทะเบียนตาม Event ID"]
     OWNER --> WEB
+    STORE --> SQL["ซิงก์เข้า PostgreSQL"]
+    SQL --> LOGS["Detection Logs และ Reports"]
 ```
 
 1. **รับภาพ** แต่ละแหล่งภาพมี capture worker ของตัวเอง กล้อง IP ใช้เฟรมเดียวกันเป็นต้นทางสำหรับภาพสดและการเลือกตัวอย่างส่งเข้า Vision
 2. **ตรวจกรอบและประเภทรถ** `detector.pt` หา box บนภาพเต็ม จากนั้น `classify.pt` อ่านแพตช์รอบ box ที่ขยายตาม margin เพื่อระบุประเภทรถ สุดท้ายตัดภาพป้ายสำหรับ OCR ด้วย box เดิมจาก Detector
 3. **ติดตามและจัดคิว** Vision worker จับคู่กรอบกับ Track ID แยกตามแหล่งภาพ วาดกรอบลงภาพเต็ม และส่งภาพเต็มกับภาพป้ายของเฟรมเดียวกันพร้อมเวลาและผลจำแนกเข้า OCR queue
 4. **อ่านและตรวจรูปแบบ** OCR worker แยกทะเบียน อักษรหมวด ตัวเลข และจังหวัด ตรวจความสอดคล้องกับ Classifier และบันทึกผลดิบแต่ละครั้ง เมื่อคัดผลเป็นเหตุการณ์ ระบบจะเก็บภาพเต็มและภาพป้ายไว้
-5. **ค้นทะเบียนกลางและบันทึกผล** เหตุการณ์ที่เข้าเงื่อนไขจะปรากฏด้วยสถานะ **กำลังตรวจสอบ** ทันทีที่บันทึกคิว ผู้ใช้เปิดภาพหลักฐานได้ระหว่างรอ เมื่อ Worker ได้ผล Backend จะบันทึก `ocr.json`, SQLite และอัปเดตไฟล์ CSV จาก SQLite โดยใช้ Event ID และลำดับเดิม
+5. **ค้นทะเบียนกลางและบันทึกผล** ทุกเหตุการณ์ที่มี `plate_number` เข้าคิวค้นโดยใช้เลขทะเบียน แม้ยังไม่ทราบจังหวัด ประเภทรถ หรือผล OCR อยู่ระหว่างตรวจสอบ Live และ MP4 แสดงสถานะ **กำลังตรวจสอบ** ระหว่างรอ เมื่อผลพร้อมสรุป Backend บันทึก `ocr.json` และ SQLite แล้วซิงก์เข้า PostgreSQL โดยใช้ Event ID และลำดับเดิม
+6. **รวมข้อมูลทะเบียน** ผลที่ตรงเพียงรายการเดียวบันทึกชื่อผู้ลงทะเบียน หน่วยงาน และข้อมูลรถที่ Central ส่งมา ผลตรงหลายรายการหรือเลขทะเบียนเปลี่ยนระหว่างยืนยันจะขึ้น `REVIEW` และเว้นข้อมูลเจ้าของ หากไม่พบผลตรงให้ `NOT_REGISTERED` และหากเรียก API ไม่สำเร็จหลังลองใหม่ให้ `API_ERROR` เกณฑ์ผ่านของ OCR ยังประเมินแยกจากผลค้นทะเบียน
+
+### เกณฑ์ตรวจจับ จำแนก และอ่านป้าย
+
+| ค่า | ค่าเริ่มต้น | ผลต่อ Pipeline |
+|---|---|---|
+| `YOLO_CONF` | `0.60` | คะแนนขั้นต่ำของ Detector สำหรับรับกรอบป้าย |
+| `CLASSIFY_CONF` | `0.75` | คะแนนขั้นต่ำที่ส่งให้โมเดลจำแนกรถ |
+| `VEHICLE_CONFIDENCE_THRESHOLD` | `0.75` | คะแนนขั้นต่ำที่ขั้นตรวจผลใช้สำหรับยอมรับประเภทจาก Classifier กำหนดในโค้ด |
+| `OCR_DISPLAY_THRESHOLD` | `0.75` | คะแนนขั้นต่ำสำหรับเกณฑ์แสดงผลเมื่อมีคะแนน OCR จริง |
+| `CONSENSUS_FRAME_COUNT` | `2` เฟรม | เมื่อ OCR ไม่มีคะแนน ใช้ทะเบียนและจังหวัดที่ตรงกันจากสองเฟรมที่ตรวจผ่านติดต่อกันใน Track ID เดียวกัน |
+| `INFERENCE_INTERVAL` | `0.25` วินาที | เว้นช่วงเลือกเฟรมเข้า Vision ได้สูงสุดประมาณ 4 เฟรมต่อวินาทีต่อแหล่งภาพที่ค่าเริ่มต้น แต่ละเฟรมอาจมีหลายป้าย |
 
 ### การจำแนกรถและตรวจรูปแบบทะเบียน
 
-Detection Logs แยกผลเดิมของ Classifier และคะแนนออกจาก `ocr_structure_type` กับ `vehicle_type` ที่ยืนยันแล้ว ถ้าผลโมเดลขัดกับรูปแบบป้าย จะได้ `Unknown` และ `REVIEW` พร้อมเหตุผล `VEHICLE_TYPE_CONFLICT` รูปแบบที่เข้ากับทั้งสองประเภทระบุเป็น `Ambiguous` และใช้ผล Classifier ที่ผ่านเกณฑ์เพื่อเลือกประเภทที่เข้ากันได้
+Detection Logs แยกผลเดิมของ Classifier และคะแนนออกจาก `ocr_structure_type` และประเภทที่เลือกสำหรับแสดงผล หากผลโมเดลขัดกับรูปแบบป้าย ผล OCR ยังเป็น `REVIEW` พร้อมเหตุผล `VEHICLE_TYPE_CONFLICT` ส่วนประเภทที่แสดงใช้ Central ได้เมื่อ Central ยืนยันได้ รูปแบบป้ายที่เข้ากับทั้งสองประเภทใช้ผล Classifier ที่ผ่านเกณฑ์เพื่อเลือกประเภท
 
-`classify.pt` ใช้ `class_map.json` เดิม ผลหลัง OCR ต้องมีคะแนน Classifier จริงอย่างน้อย 75% และตรงกับรูปแบบที่รองรับ หากคะแนนขาดหาย ต่ำกว่าเกณฑ์ หรือโมเดลให้สองคลาสที่ผ่านเกณฑ์พร้อมกัน ระบบแสดง **ไม่ทราบประเภท** พร้อมเก็บ Class ID และคะแนนเดิมที่มีจริง
+`classify.pt` ใช้ `class_map.json` และเกณฑ์เริ่มต้น 75% เดิม เมื่อคะแนนไม่พอหรือยังเลือกคลาสไม่ได้ ระบบใช้รูปแบบป้ายจาก OCR หากแยกได้ชัดเจน ถ้า Central ตอบประเภทที่ยืนยันได้ ระบบใช้ประเภทนั้น หากหลักฐานรวมยังแยกประเภทไม่ได้ ระบบแสดง **ไม่ทราบประเภท** พร้อมเก็บ Class ID และคะแนนเดิม
 
 ตัวตรวจรูปแบบรถยนต์รองรับพยัญชนะไทยสองตัวและเลขทะเบียน 1–4 หลัก โดยอาจมีเลขนำหน้า 1–9 ส่วนตัวตรวจรูปแบบรถจักรยานยนต์รองรับหมวดเลขนำหน้ากับพยัญชนะสองตัว และหมวดสามพยัญชนะเมื่อ OCR มีหลักฐานแยกอักษร จังหวัด และตัวเลข ข้อมูลใหม่ยืนยันจังหวัดจากรายชื่อ 77 จังหวัด โดยเทียบตรงก่อน ถ้าสะกดต่างหนึ่งตำแหน่งต้องได้คะแนนความคล้ายอย่างน้อย 75% และนำจังหวัดอันดับถัดไปอย่างน้อย 8 จุดเปอร์เซ็นต์ คะแนนนี้วัดความคล้ายของข้อความ ข้อมูลดิบและผล OCR ที่แปลงเลขไทยเพื่อเปรียบเทียบจะเก็บแยกกัน [ราชกิจจานุเบกษา](https://www.ratchakitcha.soc.go.th/DATA/PDF/2554/A/045/6.PDF) · [ข้อมูลรายจังหวัด กรมการปกครอง](https://stat.bora.dopa.go.th/new_stat/webPage/statByYear.php)
 
@@ -231,7 +315,7 @@ Detection Logs แยกผลเดิมของ Classifier และคะ�
 
 ตัวโหลด OCR ใช้ Transformers ตาม [ตัวอย่างทางการของ Typhoon](https://huggingface.co/typhoon-ai/typhoon-ocr1.5-2b/blob/main/README.md) แล้วโหลด adapter ของโปรเจกต์เพิ่ม หากใช้ local base model ตั้ง `OCR_BASE_MODEL` เป็น path ก่อนเริ่ม backend
 
-**ข้อจำกัด** ความถูกต้องของทะเบียน จังหวัด และประเภทรถควรตรวจจากภาพหลักฐาน OCR อาจอ่านจังหวัดไม่ได้ ในกรณีโมเดลจำแนกไม่สำเร็จ รายการใหม่จะแสดง `Unknown`
+**ข้อจำกัด** ความถูกต้องของทะเบียน จังหวัด และประเภทรถควรตรวจจากภาพหลักฐาน รูปแบบเลขทะเบียนบางแบบใช้ได้กับรถมากกว่าหนึ่งประเภท เช่น `1กก123` จึงต้องอาศัยรูปแบบการจัดบรรทัด ผล Classifier หรือประเภทที่ Central ยืนยันเพิ่ม
 
 ### ตรวจว่าโมเดลทำงานหรือไม่
 
@@ -302,7 +386,7 @@ results/
 
 ```powershell
 $env:MODEL_DEVICE = 'auto'          # auto / cpu / cuda / cuda:0
-$env:YOLO_CONF = '0.55'             # confidence threshold ของ detector
+$env:YOLO_CONF = '0.60'             # confidence threshold ของ detector
 $env:CLASSIFY_CONF = '0.75'         # confidence threshold ของ classify.pt (ประเภทรถ)
 $env:CLASSIFY_PATCH_MARGIN = '20'   # ขยายแพตช์รอบกรอบป้ายก่อนส่ง classify.pt (px)
 $env:OCR_BASE_MODEL_REPO = 'scb10x/typhoon-ocr1.5-2b'
@@ -328,13 +412,14 @@ Backend รับคำขอจากเครื่องที่รันร
 
 ใช้ Docker Engine และ Compose v2.30 ขึ้นไป Frontend ให้บริการ HTML/CSS/JS และรับคำขอที่พอร์ต loopback ของเซิร์ฟเวอร์ Backend มีเฉพาะ Unix socket ใน volume ภายในที่ Frontend ใช้ส่งต่อ `/api/*` คอนเทนเนอร์ทั้งสองมีเครือข่ายแยกกัน และ Backend เป็นบริการเดียวที่อ่าน `.env` และไฟล์ TLS ของระบบภายนอก
 
-โค้ดชุด Docker อยู่ที่ branch `v.4` การ clone จาก Git ต้องเตรียม `model/classify/classify.pt` เพิ่มก่อน build หรือใช้ชุด deploy ที่สร้างจากเครื่องต้นทางซึ่งมีไฟล์นี้แล้ว
+โค้ดชุด Docker ล่าสุดอยู่ที่ branch `v.5` การ clone จาก Git ต้องเตรียม `model/classify/classify.pt` เพิ่มก่อน build หรือใช้ชุด deploy ที่สร้างจากเครื่องต้นทางซึ่งมีไฟล์นี้แล้ว
 
 | กลุ่มไฟล์ | วิธีจัดการตอนย้าย |
 |---|---|
 | `backend/`, `frontend/`, `docker/`, `compose*.yaml` | ซอร์สบริการ, Dockerfiles, ตัวช่วย TLS และ SQL สำหรับผู้ดูแลฐานข้อมูล อยู่ในชุด deploy |
 | `model/weights/detector.pt`, `model/classify/classify.pt`, `model/classify/class_map.json`, `model/ocr/` | โมเดลที่ใช้จริงถูกบรรจุในอิมเมจ Backend ตัวสร้างชุด deploy จะตรวจว่า `classify.pt` ที่เก็บในเครื่องมีอยู่ |
-| `model/ocr-base/`, Hugging Face cache | ใช้ volume และดาวน์โหลด Base Model บนเซิร์ฟเวอร์ หรือกู้จากชุดสำรองที่เตรียมไว้ |
+| `model/ocr-base/` | ดาวน์โหลดลง Docker volume บนเซิร์ฟเวอร์ หรือ mount จากโฟลเดอร์ที่เตรียมไว้ด้วย `compose.ocr-offline.yaml` |
+| `.cache/` และ cache ภายในโฟลเดอร์โมเดล | Docker และเครื่องมือดาวน์โหลดสร้างใหม่ ชุด deploy ข้ามแคชเหล่านี้ |
 | `results/`, `uploads/`, `camera-configs/`, `Map/` | ข้อมูล runtime แยกจากชุด deploy สำรองเฉพาะข้อมูลที่ต้องย้ายและเก็บใน volumes ของ Backend |
 | `.env`, CA ของ PostgreSQL/Storage, คีย์เข้ารหัสกล้อง | ส่งเข้าเครื่องปลายทางแยกจากชุด deploy ค่าในไฟล์ `.env.example` เป็นตัวอย่าง |
 | `development/tests/`, `development/videos/`, `development/model-classify/`, `development/VERIFICATION.md` | ชุดทดสอบ วิดีโอ และเอกสารหรือโมเดลรุ่นก่อน เก็บแยกจาก build context |
@@ -362,7 +447,7 @@ Backend รับคำขอจากเครื่องที่รันร
    sudo chmod 0400 .docker-secrets/camera.key
    ```
 
-   ใส่ค่าฐานและ File Storage API เดิมใน `.env` วาง CA ทั้งสองไฟล์ตามพาธในตัวอย่าง และกำหนดสิทธิ์ให้ UID `10001` ของ Backend อ่านไฟล์ CA ได้ ใช้ชื่อ DNS หรือ IP ที่ตรงกับใบรับรอง PostgreSQL เมื่อใช้ `verify-full` เปิด `ALERTS_ENABLED=true` เมื่อมี schema และ grants ของโมดูลแล้ว หากย้ายจาก Linux เดิม ให้นำคีย์เข้ารหัสกล้องเดิมมาด้วยเพื่อเปิดข้อมูลที่เคยบันทึก
+   ใส่ค่าฐานและ File Storage API เดิมใน `.env` แล้วเปิดและกำหนดพาธทั้งสามในส่วน Docker ของไฟล์ ได้แก่ `LPR_POSTGRES_CA_FILE`, `LPR_STORAGE_CA_FILE` และ `LPR_CAMERA_KEY_FILE` ให้ UID `10001` ของ Backend อ่านไฟล์ที่ mount ได้ ใช้ชื่อ DNS หรือ IP ที่ตรงกับใบรับรอง PostgreSQL เมื่อใช้ `verify-full` ตั้ง `ALERTS_ENABLED=false` ไว้ก่อนถ้าฐานปลายทางยังไม่มีตารางหรือ grants ของโมดูล หากย้ายจาก Linux เดิม ให้นำคีย์เข้ารหัสกล้องเดิมมาด้วยเพื่อเปิดข้อมูลที่เคยบันทึก
 
 3. สร้างอิมเมจ ตรวจการเข้าถึงฐานและ Storage จาก Backend แล้วเปิดทั้งสองบริการ
 
@@ -378,6 +463,20 @@ Backend รับคำขอจากเครื่องที่รันร
    ```
 
 เปิดผ่าน SSH tunnel ด้วย `ssh -N -L 5173:127.0.0.1:5173 user@server` แล้วเข้า `http://127.0.0.1:5173/` หากกำหนด `LPR_HTTP_PORT` ให้เปลี่ยนพอร์ตปลายทางของ tunnel ตามนั้น PyTorch ใช้ CPU เป็นค่าเริ่มต้น สำหรับเซิร์ฟเวอร์ NVIDIA ที่มี Container Toolkit ให้เพิ่ม `-f compose.gpu.yaml` ในคำสั่ง Compose
+
+#### ใช้ OCR Base Model ที่เตรียมไว้บนเซิร์ฟเวอร์
+
+ถ้าเซิร์ฟเวอร์ดาวน์โหลดโมเดลจาก Hugging Face ไม่ได้ ให้ส่งเฉพาะไฟล์โมเดลจริงใน `model/ocr-base/` ไปวางบนเครื่องปลายทาง เช่น ใช้ `rsync -a --exclude '.cache/' model/ocr-base/ user@server:~/licenseplate-maps/model/ocr-base/` จาก Linux หรือ WSL โฟลเดอร์และไฟล์ในนั้นต้องอ่านได้โดย UID `10001` ของ Backend
+
+ใช้ overlay ด้านล่างแทนขั้นดาวน์โหลด `backend.download_models --base-only` ทั้ง PostgreSQL, File Storage และ Central API ยังใช้ปลายทางตามค่า `.env`
+
+```sh
+docker compose -f compose.yaml -f compose.production.yaml -f compose.ocr-offline.yaml config --quiet
+docker compose -f compose.yaml -f compose.production.yaml -f compose.ocr-offline.yaml up -d --wait
+curl -fsS http://127.0.0.1:5173/api/health
+```
+
+Overlay จะ mount โฟลเดอร์โมเดลแบบอ่านอย่างเดียวที่ `/app/model/ocr-base` โดยใช้ `./model/ocr-base` บนเครื่อง Docker host เป็นค่าเริ่มต้น ถ้าวางไว้ที่ตำแหน่งอื่น ให้ตั้ง `LPR_OCR_BASE_DIR` ก่อนเรียก Compose
 
 หากนำข้อมูลเดิมไปด้วย ให้หยุด Backend ต้นทางก่อนสำรอง SQLite และคิวใน `results/` จากนั้นกู้ไปที่ volumes ที่ตรงกับ `results`, `uploads`, `camera_configs` และ `map_data` ก่อนเปิด Backend ปลายทาง ใช้สำเนาที่ตรงกับฐาน PostgreSQL และ File Storage เดิม ทดสอบกล้องจริงและ MP4 หนึ่งรายการก่อนสลับระบบ ตรวจว่าคิวหายค้าง ภาพ Full/Crop เปิดได้ และรายงานเห็นเหตุการณ์ใหม่
 
@@ -430,14 +529,24 @@ docker compose -f compose.yaml -f compose.postgres-tls.yaml up -d --no-deps post
 
 | ตัวแปร | ค่าและหน้าที่ |
 |---|---|
+| `LOG_IMAGE_UPLOADS_ENABLED` | ตั้ง `true` เพื่อเปิดงานอัปโหลดและให้ Backend อ่านภาพจาก Storage |
 | `LOG_IMAGE_UPLOADS_API_URL` | `https://10.104.4.61` โดย Backend อัปโหลดผ่าน `POST /api/v1/files` |
 | `LOG_IMAGE_UPLOADS_CA_FILE` | `ca.crt` สำหรับตรวจใบรับรอง HTTPS |
-| `LOG_IMAGE_UPLOADS_ROOT` | `licenseplate_maps` |
+| `LOG_IMAGE_UPLOADS_ROOT` | ค่าเริ่มต้น `licenseplate_maps` จากโค้ด |
 | `LOG_IMAGE_UPLOADS_KEY` | คีย์ที่ Backend อ่านจาก `.env` และส่งผ่าน header `X-API-Key` |
 
 ตั้ง `LOG_IMAGE_UPLOADS_APPLICATION_SLUG` เมื่อต้องการตรวจว่า API key ผูกกับแอปที่กำหนด
 
 ใช้ `python -m backend.storage_api` เพื่อตรวจ TLS และสิทธิ์จาก `GET /api/v1/me` ก่อนตั้ง `LOG_IMAGE_UPLOADS_ENABLED=true` และเปิด backend ใหม่ ระบบส่งภาพ JPEG ทีละไฟล์ผ่าน multipart พร้อม `X-API-Key` เก็บ `file_id` ไว้ใน PostgreSQL และตรวจ SHA-256 เมื่อดาวน์โหลดกลับ โฟลเดอร์ที่ส่งให้ API เริ่มที่ `detection/` หรือ `review/` ภายใต้ root ของแอป การเปิด worker จะเริ่มจากภาพที่ตรวจจับหลังเปิดใช้งาน ส่วนภาพย้อนหลังยังพักไว้ในเครื่อง
+
+| คำขอจาก Backend ไป File Storage | ข้อมูลและผลที่ใช้ |
+|---|---|
+| `GET /api/v1/me` | ตรวจว่า API key ผูกกับแอปและมีสิทธิ์อ่าน/อัปโหลด |
+| `POST /api/v1/folders` | ส่ง JSON `{"path":"detection/full_images/2026-12-03"}` ตามระดับโฟลเดอร์ที่ต้องสร้าง ถ้าปลายทางแจ้งว่าซ้ำ จะใช้ `GET /api/v1/folders` ยืนยันพาธ |
+| `POST /api/v1/files` | ส่ง JPEG ใน `file` พร้อม `folder` และ `external_reference` ระบบรับ `file_id` เมื่อสถานะเป็น `READY` และข้อมูลตอบกลับตรงกับภาพที่ส่ง |
+| `GET /api/v1/files/{file_id}/download` | อ่านภาพผ่าน Backend เพื่อตรวจขนาดและ SHA-256 หรือคืนภาพให้หน้าเว็บ |
+
+งานอัปโหลดจัด Full Image ไว้ใต้ `full_images/` และ Crop ใต้ `plate_crops/` แยกตามวัน ตั้ง `LOG_IMAGE_UPLOADS_API_URL` เป็น HTTPS origin ของบริการ ส่วน `/portal/` ใช้เปิดหน้าเว็บของ File Storage
 
 หากต้องการส่งเฉพาะชุดภาพย้อนหลังที่เตรียมไว้ ให้ใช้ `python -m backend.storage_api --queue-manifest <path-to-manifest.json>` คำสั่งตรวจ TLS และบัญชีแอปก่อน จากนั้นตรวจ path และ SHA-256 เทียบกับ PostgreSQL และไฟล์ในเครื่อง แล้วเพิ่มเฉพาะภาพที่ระบุใน manifest เข้าคิว
 
@@ -474,26 +583,91 @@ Invoke-RestMethod 'http://127.0.0.1:8000/api/health'
 
 ## REST API
 
+บน Windows แบบรันตรง ให้เรียก FastAPI ที่ `http://127.0.0.1:8000` ส่วน Docker ให้เรียก `/api/…` ผ่าน URL ของ Frontend ซึ่งส่งต่อผ่าน Unix socket เปิดสัญญา API ที่ `/docs` และ `/openapi.json` เมื่อเข้าถึงพอร์ต Backend โดยตรง
+
+JSON ใช้ UTF-8 วันในตัวกรองใช้ `YYYY-MM-DD` และการจัดกลุ่มประวัติกับรายงานใช้เวลา Asia/Bangkok ใช้ `limit` และ `offset` เมื่อ endpoint รองรับ รหัส `source_id`, `camera_id`, `event_id` และ `registration_id` มาจากข้อมูลคนละส่วน ให้ใช้รหัสจาก response ของโมดูลนั้น
+
+### ระบบ แหล่งภาพ ทะเบียนล่าสุด และรายงาน
+
 | Method | Path | ใช้งาน |
 |---|---|---|
-| GET | `/api/health` | สถานะระบบ / โมเดล |
+| GET | `/api/health` | ตรวจ `status`, `models`, `postgresql`, `registry_worker`, `pending_database_sync`, `image_worker` และ `upload_queue` |
 | POST | `/api/models/load` | โหลดโมเดล / ลองโหลดใหม่ |
 | POST | `/api/cameras` | JSON `{ "name": "ทางเข้า", "url": "rtsp://..." }` |
-| POST | `/api/videos` | multipart field `file` (.mp4) |
+| POST | `/api/videos` | multipart ฟิลด์ `file` หนึ่งไฟล์ MP4 ค่าเริ่มต้นจำกัด `2048` MiB ตอบ `201` เมื่อสร้างแหล่งภาพสำเร็จ |
 | GET | `/api/sources` | แหล่งภาพและสถานะ ไม่คืนรหัสผ่านกล้อง |
 | DELETE | `/api/sources/{id}` | หยุดแหล่งภาพ |
 | DELETE | `/api/sources/{id}/remove` | ลบแหล่งภาพออกจากรายการและเก็บผลตรวจเดิม |
 | POST | `/api/sources/{id}/seek` | เลื่อน MP4 ด้วย JSON `{ "seconds": 120.5 }` |
 | GET | `/api/sources/{id}/frame` | JPEG ล่าสุด |
 | GET | `/api/sources/{id}/preview?profile=medium&after=0&view=live` | JPEG Preview พร้อม `X-Frame-Sequence` และ `X-Frame-Timestamp` (Unix ms) ใช้ `view=tracking` เพื่อดูเฟรมตรวจจับ ตอบ `204` เมื่อยังไม่มีเฟรมใหม่หรือ encode ไม่ว่าง และ `503` เมื่อไม่มีภาพพร้อมใช้ |
-| GET | `/api/events?source_id=...&limit=100` | รายการใหม่ก่อน |
+| GET | `/api/events?source_id=...&limit=100` | เหตุการณ์ล่าสุดเรียงจากใหม่ไปเก่า รองรับ `source_id` และ `limit` รวมสถานะ `PENDING` |
 | GET | `/api/results/{path}` | ภาพหลักฐาน, JSON หรือ CSV โดย JSON และ CSV ส่งเฉพาะข้อมูลเหตุการณ์ทั่วไป |
 | GET | `/api/export.csv?day=2026-11-17` | CSV รายวัน หรือทั้งหมดเมื่อไม่ระบุวัน |
 | GET | `/api/export.xlsx?day=2026-11-17` | Excel รายวัน หรือทั้งหมดเมื่อไม่ระบุวัน ใช้ข้อมูลชุดเดียวกับ CSV |
 | GET | `/api/analytics/traffic` | API สถิติการตรวจพบรุ่นเดิม |
-| GET | `/api/analytics/v2/report` | อ่านรายงาน ใช้ `template`, ช่วงวันที่ และตัวกรองแหล่งข้อมูล |
+| GET | `/api/analytics/v2/report` | รายงานจาก PostgreSQL รองรับ `template`, ช่วงวันที่, `period`, `comparison`, `source_type` และตัวกรองกล้อง พื้นที่ หรือสถานะ |
 | POST | `/api/analytics/v2/export/{csv\|xlsx\|print}` | รับตัวกรองใน JSON แล้วส่งออก CSV, XLSX หรือข้อมูลสำหรับหน้าพิมพ์ |
 | GET | `/api/detection-logs/report-events` | ดูเหตุการณ์จากรายงานในหน้า Detection Logs |
+
+### Vehicle Lookup และผลค้นตามเหตุการณ์
+
+| Method | Path | ใช้งาน |
+|---|---|---|
+| GET | `/api/vehicle-registry/advanced-search` | ใช้ `search_type=plate\|name\|unit\|camera` กับ `q` ค้นทะเบียนผ่าน Central ส่วนชื่อ หน่วยงาน และกล้องค้นจากประวัติ |
+| GET | `/api/vehicle-registry/vehicle-detail` | ใช้ `reference` จาก advanced search เปิดรายละเอียด รองรับ `include_central=false` สำหรับอ่านประวัติ |
+| GET | `/api/vehicle-registry/history-evidence/{event_id}/{kind}` | เปิด `full` หรือ `crop` ที่สัมพันธ์กับ `reference` จากผลค้น |
+| GET | `/api/vehicle-registry/events` | อ่านผลที่บันทึกตาม `event_id` ส่งพารามิเตอร์ซ้ำได้สูงสุด 120 รายการ คืนสถานะและ `owner` เมื่อพบทะเบียน |
+| POST | `/api/vehicle-registry/events/{event_id}/retry` | เข้าคิวค้นใหม่เมื่อสถานะรองรับ ตอบ `202` เมื่อเข้าคิว และ `409` เมื่อค้นซ้ำไม่ได้ |
+| GET | `/api/vehicle-registry/search` | ค้น Central ด้วย `plate` และ `offset` |
+| POST | `/api/vehicle-registry/search` | ค้น Central ด้วย JSON `{"plate":"กษ353","offset":0}` |
+| POST | `/api/vehicle-registry/detail` | เปิดผลเดิมด้วย JSON `plate`, `reference` จาก search route และ `offset` |
+| GET | `/api/vehicle-registry/{rg_id}/{kind}` | เปิด `image`, `license` หรือ `tax` เมื่อมี credential และผลค้นอนุญาตให้อ่านไฟล์ |
+
+### Vehicle Registration และ Maps
+
+| Method | Path | ใช้งาน |
+|---|---|---|
+| GET | `/api/vehicle-registry/temporary` | รายการผู้มาติดต่อ กรองด้วย `q`, `area_id`, `status`, `limit`, `offset` |
+| POST | `/api/vehicle-registry/temporary` | สร้างคำขอ `PENDING` ด้วย `area_id`, `owner_name`, `plate_number`, `province`, `vehicle_type`, `vehicle_brand`, `vehicle_color`, `unit_name`, `visit_purpose` และ `contact_person` |
+| GET | `/api/vehicle-registry/temporary/{registration_id}` | อ่านรายละเอียดทะเบียนผู้มาติดต่อหนึ่งรายการ |
+| POST | `/api/vehicle-registry/temporary/{registration_id}/{action}` | ใช้ `approve`, `reject` หรือ `revoke` พร้อม JSON `{"reason":"ตรวจสอบเอกสารแล้ว"}` สิทธิ์เริ่ม 24 ชั่วโมงเมื่ออนุมัติ |
+| GET | `/api/vehicle-registry/temporary/area-map` | อ่านพื้นที่ใน PostgreSQL กับหมุดที่บันทึกใน SQLite |
+| POST | `/api/vehicle-registry/temporary/area-map` | ใช้ `latitude`, `longitude` และระบุ `area_id` ของพื้นที่เดิมหรือ `name` สำหรับสร้างพื้นที่ใหม่ |
+
+ทะเบียนกล้องใช้ [Camera Registry API](#จัดการกล้องและแผนที่) ส่วนตัวกรองประวัติ การส่งออก และภาพหลักฐานใช้ [Detection Logs API](#ค้นประวัติและดูหลักฐาน)
+
+### Alerts & Watchlist API
+
+| Method | Path | ใช้งาน |
+|---|---|---|
+| GET | `/api/alerts/summary` | จำนวนรายการใหม่ จำนวนรายการใหม่ระดับสูง และ revision ล่าสุด |
+| GET | `/api/alerts` | ค้นด้วย `severity`, `status`, `limit`, `offset` |
+| GET | `/api/alerts/{alert_id}` | รายละเอียดแจ้งเตือน |
+| GET | `/api/alerts/{alert_id}/actions` | ประวัติการดำเนินการ |
+| GET | `/api/alerts/{alert_id}/evidence/{kind}` | เปิดภาพ `full` หรือ `crop` |
+| POST | `/api/alerts/{alert_id}/{action}` | ใช้ `acknowledge`, `investigate`, `resolve`, `dismiss` หรือ `false-positive` พร้อม `reason` ตามกฎของแต่ละสถานะ |
+| GET | `/api/watchlists` | ดูรายการเฝ้าระวังด้วย `limit` และ `offset` |
+| POST | `/api/watchlists` | สร้างรายการด้วย `plate_number`, `province`, `category`, `priority`, `reason` และ `valid_from` เลือกกำหนดพื้นที่ กล้อง หรือเวลาสิ้นสุดได้ |
+| PUT | `/api/watchlists/{watchlist_id}` | อัปเดตด้วย JSON รูปแบบเดียวกับตอนสร้าง |
+| POST | `/api/watchlists/{watchlist_id}/deactivate` | ปิดใช้งานรายการ ต้องส่ง JSON ที่มี `reason` |
+
+### ตัวอย่างคำขอและสถานะ HTTP
+
+```powershell
+curl.exe http://127.0.0.1:8000/api/health
+curl.exe "http://127.0.0.1:8000/api/events?limit=5"
+curl.exe "http://127.0.0.1:8000/api/detection-logs?scope=all&limit=5"
+curl.exe -G "http://127.0.0.1:8000/api/vehicle-registry/advanced-search" --data-urlencode "search_type=plate" --data-urlencode "q=กษ353"
+curl.exe "http://127.0.0.1:8000/api/analytics/v2/report?template=overview&source_type=IP_CAMERA"
+```
+
+| HTTP | ความหมายและจุดตรวจ |
+|---|---|
+| `200`, `201`, `202`, `204` | สำเร็จ, สร้างรายการ, รับงานเข้าคิว หรือสำเร็จแบบไม่มี body ตามลำดับ |
+| `403` | ตรวจ Host/Origin และการเรียกผ่าน loopback หรือ Frontend proxy |
+| `404`, `409`, `413`, `422` | ตรวจรหัสรายการ เงื่อนไขเปลี่ยนสถานะ ขนาดไฟล์ หรือฟิลด์ในคำขอ ตามลำดับ |
+| `503` | ใช้ `detail` และ `/api/health` แยกปัญหาที่ PostgreSQL, Central, โมเดล, ภาพ หรือสิทธิ์ของโมดูล |
 
 ## Reports & Analytics
 
@@ -545,7 +719,7 @@ VEHICLE_API_VERIFY_SSL=true
 
 Backend ติดต่อ Central ด้วย GET ผ่าน HTTPS และสร้าง URL เองตาม endpoint ตรวจสถานะไฟล์ ขนาด MIME และลายเซ็นไฟล์ก่อนส่งให้หน้าเว็บ ภาพรถเปิดเป็นภาพในหน้า ส่วนเอกสารทะเบียนและภาษีดาวน์โหลดเป็นไฟล์ PDF หรือภาพตามชนิดที่ได้รับ บันทึก Audit Log เฉพาะประเภทงาน ผล HTTP และเวลาที่ใช้ หากวางหลัง HTTPS reverse proxy ให้หลีกเลี่ยงการบันทึก query ทะเบียนหรือรหัสเอกสารใน access log ของ proxy
 
-ช่องค้นหาจะส่ง `6 กล 453` เป็น `RG_LNUMBER=6กล453` ไปยัง `VP_CHK` ส่วนการค้นหาอัตโนมัติใช้ทะเบียนเต็มจากเหตุการณ์ใหม่ที่ผ่านเกณฑ์หลัง OCR จังหวัดที่ OCR อ่านได้ใช้ตรวจผลและแสดงในหน้าเว็บ ระบบยืนยันผลค้นหาเมื่อมีทะเบียนตรงกันเพียงรายการเดียว และเก็บรหัสจังหวัดตามที่ Central ส่งมา
+ช่องค้นหาจะส่ง `6 กล 453` เป็น `RG_LNUMBER=6กล453` ไปยัง `VP_CHK` การค้นหาอัตโนมัติส่งทุกเหตุการณ์ที่มี `plate_number` รวมถึงเหตุการณ์ที่ OCR ยังรอตรวจสอบ จังหวัดที่ OCR อ่านได้ใช้ตรวจผลและแสดงในหน้าเว็บ ระบบยืนยันผลค้นหาเมื่อมีทะเบียนตรงกันเพียงรายการเดียว และเก็บรหัสจังหวัดตามที่ Central ส่งมา
 
 ในตาราง **ทะเบียนล่าสุด** ของหน้า MP4 และกล้อง IP คอลัมน์ **ชื่อ-สกุล / หน่วยงาน** แสดง `biog_name` บรรทัดแรกและ `biog_unitname` บรรทัดถัดไป ส่วน Detection Logs แสดงรายละเอียดของเหตุการณ์ที่เลือก แต่ละแถวอัปเดตแยกตาม Event ID และ Source ID
 
@@ -558,15 +732,17 @@ Backend ติดต่อ Central ด้วย GET ผ่าน HTTPS และ
 | `REVIEW` | รอตรวจสอบข้อมูล |
 | `NOT_CHECKED` | ยังไม่ได้ตรวจสอบ |
 
-Worker พักข้อมูลเหตุการณ์ใน `vehicle_event_registry` พร้อมเก็บภาพหลักฐานก่อนส่งคำขอไปยัง Central เหตุการณ์ที่ผ่านเกณฑ์ค้นแยกตาม Event ID แม้เลขทะเบียนซ้ำกัน งานที่ค้างจะกลับมาทำต่อหลังรีสตาร์ต กรณีโปรเซสหยุดกะทันหัน งานที่ถูกจองจะรอจนหมดเวลาจอง ระบบลองใหม่หนึ่งครั้งสำหรับข้อผิดพลาดชั่วคราว และบันทึกเหตุการณ์พร้อมหลักฐานเป็น `API_ERROR` เมื่อการค้นสิ้นสุดด้วยข้อผิดพลาด
+Worker พักข้อมูลเหตุการณ์ใน `vehicle_event_registry` พร้อมเก็บภาพหลักฐานก่อนส่งคำขอไปยัง Central ทั้งกล้อง IP และ MP4 ส่งทุกเหตุการณ์ที่มี `plate_number` ไปค้น โดยค้นแยกตาม Event ID งานที่ค้างจะกลับมาทำต่อหลังรีสตาร์ต ระบบลองใหม่หนึ่งครั้งสำหรับข้อผิดพลาดชั่วคราว และบันทึกเหตุการณ์พร้อมหลักฐานเป็น `API_ERROR` เมื่อการค้นสิ้นสุดด้วยข้อผิดพลาด
 
-ทะเบียนที่ผ่านเกณฑ์รูปแบบ จังหวัด และ Classifier เริ่มค้นได้ระหว่าง `OCR_CONSENSUS_PENDING` เมื่อ Central พบทะเบียน ระบบจะแสดง **พบทะเบียน — รอยืนยัน OCR** และพักผลไว้ในคิวที่จำกัดสิทธิ์ หาก OCR ยืนยันทะเบียนและจังหวัดเดิม ระบบจะใช้ Event ID เดิมและเผยแพร่ชื่อกับหน่วยงานตามสิทธิ์เดิม เมื่อทะเบียนเปลี่ยน แทร็กสิ้นสุด หรือ MP4 เล่นจบ ระบบปิดงานที่ยังยืนยันไม่ได้เป็น `REVIEW` โดยเก็บเฉพาะสถานะผลค้นในเหตุการณ์ฉบับสุดท้าย งานที่ขาดการอัปเดตมีเวลาสำรอง 60 วินาทีสำหรับปิดการยืนยัน Backend บันทึกแต่ละขั้นพร้อม Event ID และเหตุผล โดยเว้นชื่อผู้ลงทะเบียนและข้อมูลยืนยันตัวตน
+ผลค้นทะเบียนและผลตรวจ OCR เป็นคนละสถานะ ผลตรงเพียงรายการเดียวบันทึกชื่อ หน่วยงาน และข้อมูลรถได้แม้ OCR ยังเป็น `REVIEW` หรือจังหวัดที่อ่านได้ต่างจาก Central หาก OCR กำลังรอผลหลายเฟรม Backend พักผลค้นไว้ก่อน แล้วบันทึกผลด้วย Event ID เดิมเมื่อการยืนยันสิ้นสุด กรณี OCR ตรวจพบว่าเลขทะเบียนเปลี่ยนระหว่างติดตาม หรือ Central พบทะเบียนตรงกันหลายรายการ ระบบเว้นชื่อเจ้าของและตั้งผลค้นเป็น `REVIEW`
+
+ประเภทรถใช้ผลจาก Central เมื่อรายการที่ตรงกันส่งประเภทที่ระบุได้ชัดเจน หากไม่มีประเภทจาก Central ระบบใช้ YOLO หรือแพตเทิร์น OCR ตามหลักฐานที่มี และแสดง **ไม่ทราบประเภท** เมื่อแยกไม่ได้ Backend คงผล Classifier และ OCR เดิมในรายละเอียด การตอบกลับ Central ที่ตรวจพบในการทดสอบมีชื่อ หน่วยงาน และข้อมูลรถ ส่วนฟิลด์ประเภทไม่อยู่ในรายการตัวอย่าง หาก Central เพิ่มฟิลด์ชื่อเฉพาะ ให้กำหนดชื่อฟิลด์จริงผ่านคีย์ `vehicle_type` ใน `VEHICLE_REGISTRY_FIELD_MAP` ระบบรับเฉพาะชื่อประเภทที่รู้จักและไม่อนุมานจากชื่อรุ่น การตรวจสิทธิ์เข้าพื้นที่และ Watchlist ยังอ้างอิงหลักฐาน OCR ที่ผ่านเงื่อนไขเดิม
 
 เมื่อได้ผลค้นหา ระบบบันทึก `registry` ใน `ocr.json` และ SQLite ภายใต้ Event ID เดียวกัน สถานะในตาราง `vehicle_event_registry` และข้อมูลเหตุการณ์ใน SQLite ใช้ธุรกรรมเดียวกัน จากนั้นระบบอัปเดต [CSV หลักและรายวัน](#csv-และการย้ายข้อมูลเดิม)
 
 บน Windows ให้ใช้ `setup-security.ps1` เพื่อกำหนด DACL ของ `.env`, `RESULTS_DIR`, `uploads` และ `CAMERA_CONFIGS_DIR` สำหรับบัญชีที่รัน Backend, SYSTEM และ Administrators สคริปต์ตรวจไฟล์เดิมรวมถึงฐานข้อมูลและหลักฐานก่อนเปลี่ยน inheritance ของโฟลเดอร์หลัก ส่วน Backend ตรวจสิทธิ์ตอนเริ่มโดยอ่าน ACL เท่านั้น ใช้สิทธิ์แบบเดียวกันกับชุดสำรองที่มีข้อมูลผู้ลงทะเบียนหรือ API key
 
-หน้าเว็บอ่านผลที่บันทึกแล้วจาก `GET /api/vehicle-registry/events?event_id=<id>` และส่ง `event_id` ซ้ำใน query เดียวกันเพื่อขอผลหลายเหตุการณ์ได้ ใช้ `POST /api/vehicle-registry/events/{event_id}/retry` เพื่อค้นใหม่เฉพาะเหตุการณ์ `API_ERROR` หรือ `NOT_REGISTERED` ที่ผ่านเกณฑ์ OCR เมื่อค้นเสร็จ ระบบอัปเดต JSON, SQLite และไฟล์ CSV ด้วย Event ID เดิม
+หน้าเว็บอ่านผลที่บันทึกแล้วจาก `GET /api/vehicle-registry/events?event_id=<id>` และส่ง `event_id` ซ้ำใน query เดียวกันเพื่อขอผลหลายเหตุการณ์ได้ ใช้ `POST /api/vehicle-registry/events/{event_id}/retry` เพื่อค้นใหม่สำหรับเหตุการณ์ `API_ERROR` หรือ `NOT_REGISTERED` ที่มีเลขทะเบียน เมื่อค้นเสร็จ ระบบอัปเดต JSON, SQLite, PostgreSQL และไฟล์ CSV ด้วย Event ID เดิม
 
 การค้นด้วยตนเองและ Worker ใช้ Client และการอ่านผลแบบเดียวกัน ตัว Worker ตรวจทะเบียนให้ตรงหลังปรับรูปแบบตัวเลขไทย ช่องว่าง และอักขระจัดรูปแบบที่มองไม่เห็น เกณฑ์ Thai Plate Validator สำหรับ OCR คงเดิม ผลตอบกลับที่ตรวจยืนยันโครงสร้างหรือการแบ่งหน้าไม่ได้จะเป็น `API_ERROR` บันทึกการทำงานเชื่อมขั้นตอนด้วย Event ID และรายงานจำนวนรายการกับสถานะ โดยเว้นค่าทะเบียนและข้อมูลผู้ลงทะเบียน
 
@@ -576,7 +752,9 @@ Worker พักข้อมูลเหตุการณ์ใน `vehicle_eve
 
 คลิกทะเบียนเพื่อเปิดภาพเต็ม ภาพป้าย ข้อความ OCR ต้นฉบับ และข้อมูลที่บันทึกของเหตุการณ์เดียวกัน คลิกภาพเพื่อขยาย เวลารับเฟรมใช้ Asia/Bangkok และเวลาตำแหน่งในไฟล์ MP4 แสดงแยก เมื่อรายการไม่มีสถานะประเมิน ระบบจะแสดง **Not Evaluated** กรณีมี VALID, INVALID หรือ REVIEW ระบบจะแสดงตามค่าใน event
 
-ตัวกรอง **แสดงผล** เปิดที่ **ผ่านเกณฑ์** เพื่อแสดง Main Detection Logs เฉพาะผล VALID ที่มีทะเบียนและจังหวัดครบตามกฎและรูปแบบป้ายสอดคล้องกับผลจำแนก Hurricane OCR ส่งข้อความโดยไม่มีคะแนนรายป้าย ผลใหม่จะแสดงคะแนน `UNAVAILABLE` และผ่านได้เมื่อทะเบียนกับจังหวัดตรงกันจากสองเฟรมที่ตรวจผ่านติดต่อกันใน Tracking ID เดียวกัน ค่า `OCR_DISPLAY_THRESHOLD` ใช้กับคะแนน OCR ที่มาจากแหล่งคะแนนที่เชื่อถือได้ เลือก **รอตรวจสอบ** เพื่อดูผลที่ยังไม่ผ่าน รวมถึงประวัติเก่าที่ไม่มีคะแนนหรือหลักฐานสองเฟรม หรือเลือก **ทั้งหมด** เพื่อดูผลทั้งสองกลุ่ม
+Detection Logs เปิดที่ **ทั้งหมด** เพื่อแสดงทั้งสองกลุ่ม ตัวกรอง **ผ่านเกณฑ์** แสดงเหตุการณ์ที่ผ่านกฎ OCR หรือพบทะเบียนตรงเพียงรายการเดียวใน Central พร้อมชื่อผู้ลงทะเบียน กรณีที่ผ่านจาก Central จะแสดง **ยืนยันจากทะเบียนกลาง** และเก็บผล OCR เดิมในรายละเอียด เหตุการณ์ที่ยังไม่ผ่านทั้งสองเงื่อนไขอยู่ใน **รอตรวจสอบ**
+
+Hurricane OCR ส่งข้อความโดยไม่มีคะแนนรายป้าย ผลจะแสดงคะแนน `UNAVAILABLE` และใช้ทะเบียนกับจังหวัดที่ตรงกันจากสองเฟรมที่ตรวจผ่านติดต่อกันใน Tracking ID เดียวกัน ค่า `OCR_DISPLAY_THRESHOLD` ใช้เมื่อมีคะแนน OCR จากแหล่งที่เชื่อถือได้
 
 ผลยืนยันบันทึกได้หนึ่งครั้งต่อ Tracking ID และกันซ้ำข้าม track ในแหล่งภาพเดียวกันด้วยทะเบียน จังหวัด และ `PLATE_COOLDOWN` ประวัติแสดงเหตุการณ์ที่มีผลอ่านหรือเหตุผลตรวจต่างกัน ระบบเก็บข้อความ OCR ดิบและผลที่ปรับรูปแล้วจากแต่ละครั้ง รวมถึงครั้งที่ตัดเหตุการณ์ซ้ำ ใน `results/YYYY-MM-DD/ocr_attempts.jsonl` และใช้ `ocr_attempt_id` ใน `ocr.json` เพื่ออ้างกลับไปยังผลครั้งที่บันทึกเป็นเหตุการณ์
 
@@ -669,12 +847,22 @@ API รายการกล้องส่งเฉพาะข้อมูล�
 
 ถ้าเปลี่ยน `RESULTS_DIR`, `CAMERA_CONFIGS_DIR` หรือ `MAP_DIR` ไปเป็นชื่อโฟลเดอร์อื่นภายในโปรเจกต์ ให้ตรวจพาธนั้นด้วย `git check-ignore -- <path>` ก่อน stage ไฟล์
 
+## การตั้งค่าและความปลอดภัย
+
+- ใช้ `.env.example` เป็นแม่แบบและเก็บค่าจริงไว้ใน `.env` บนเครื่อง ค่าที่ตรงกับค่าเริ่มต้น เช่น schema `lpr`, TLS `verify-full`, ขนาด pool, ค่า retry ของ Storage และตำแหน่ง `Map/` จะถูกใช้จากโค้ดโดยอัตโนมัติ สำหรับการรันตรงให้กำหนด `DB_SSLROOTCERT` และกำหนด `LOG_IMAGE_UPLOADS_CA_FILE` เมื่อใช้ CA ภายใน สำหรับ Docker ให้ใช้พาธไฟล์ฝั่งโฮสต์ใน production overlay
+- API อัปโหลด MP4 รับไฟล์เดียวและจำกัดขนาดคำขอก่อนแยก multipart แม้ผู้ส่งไม่ได้ระบุ `Content-Length` จากนั้นตรวจหัวไฟล์ MP4 และบังคับขนาดไฟล์อีกครั้ง
+- การเปิดกล้องปฏิเสธ URL ผิดรูปแบบและปลายทางที่ระบุเป็น loopback, link-local, multicast หรือ unspecified สามารถตั้ง `CAMERA_ALLOWED_HOSTS` เป็นรายการ IP หรือชื่อ DNS ของกล้องคั่นด้วยจุลภาค สำหรับเครื่องที่ต่อเครือข่ายหลายวง ให้จำกัดการเชื่อมต่อจาก Backend ไปยังปลายทางที่ต้องใช้ด้วยกฎเครือข่ายของเซิร์ฟเวอร์
+- Frontend ตรวจ Host และตัด proxy headers ก่อนส่งต่อ API เบราว์เซอร์ถูกจำกัดให้โหลดสคริปต์และฝังหน้าได้เฉพาะ origin เดียวกัน และส่ง Referer เฉพาะภายใน origin เดียวกัน การใช้งานภายนอกผ่าน SSH tunnel หรือ reverse proxy ต้องรักษาขอบเขตการเข้าถึงของแอป
+- สแกน Python dependencies ด้วย `pip-audit` และอัปเกรด Pillow, cryptography และ Transformers แล้ว OCR โหลด base model ในเครื่องจาก safetensors และไม่อนุญาตให้รันโค้ดระยะไกล ส่วน Detector และ Classifier ใช้ checkpoint ที่เชื่อถือได้จากชุด deploy
+- บน Windows ที่ใช้ PyTorch CUDA `2.11.0+cu128` ยังต้องใช้ `setuptools<82` ผลสแกนหลังอัปเดตยังพบ 2 รายการไม่ซ้ำใน `setuptools 81.0.0` คือ `PYSEC-2026-3447` และ `GHSA-xmj3-9gf7-h52w` อิมเมจ CPU กำหนดขั้นต่ำ `84.1` ส่วน Compose CUDA ใช้ขอบเขตที่เข้ากับ PyTorch เดิม
+
 ## ทดสอบ
 
 บน Windows เปิด `start-backend.ps1` และ `start-frontend.ps1` คนละหน้าต่างเหมือนเดิม แล้วเข้า `http://127.0.0.1:5173/` วิดีโอทดสอบอยู่ใน `development/videos/` หากอัปเดตจากรุ่นก่อนแล้วพบว่า Python ยังไม่มี `cryptography` ให้ติดตั้งตาม `requirements.txt` ก่อนเริ่ม Backend ใหม่ การทดสอบจากเว็บใช้ PostgreSQL และ File Storage ตามค่าที่กำหนดใน `.env`
 
 ```powershell
-uv pip install --python .venv/Scripts/python.exe pytest httpx
+uv pip install --python .venv/Scripts/python.exe -r requirements.txt
+uv pip check --python .venv/Scripts/python.exe
 .venv/Scripts/python.exe -m pytest development/tests/backend -q --basetemp=.pytest_tmp
 node --test development/tests/frontend/*.test.mjs
 .venv/Scripts/python.exe -m backend.postgres_migration --dry-run --include-manifest
@@ -688,6 +876,10 @@ node --test development/tests/frontend/*.test.mjs
 ชุด Docker ผ่าน Backend **193 เทสต์** และ Frontend **6 เทสต์** ทดสอบเริ่มอิมเมจทั้งสอง ติดต่อ API ผ่าน Unix socket และโหลด Detector กับ Classifier ในอิมเมจ Backend แล้ว การตรวจ PostgreSQL ผ่าน TLS และการอ่านสถานะแอปใน File Storage API จาก Docker ผ่าน ส่วนการทดสอบกล้องและ OCR ครบวงจรบนเซิร์ฟเวอร์ปลายทางยังรอดำเนินการ
 
 ชุดทดสอบเฉพาะ Vehicle Registration และ Area Access หลังปรับการบันทึกจากเว็บผ่าน **13 เทสต์** และ Frontend ผ่าน **5 เทสต์** การสร้างรายการในชุดทดสอบใช้ฐานข้อมูลจำลอง
+
+ผล regression หลังปรับเงื่อนไขค้นทะเบียนและประเภทรถผ่าน Backend **198 เทสต์** และ Frontend **6 เทสต์** ครอบคลุมการส่งเหตุการณ์ที่มีทะเบียนเข้าคิว การคงผล OCR แยกจากผล Central การใช้ประเภทจาก Central เมื่อมีข้อมูล และการใช้ผลในเครื่องเมื่อ Central ไม่มีประเภท เคสประเภทจาก Central ใช้ข้อมูลจำลอง เนื่องจากการตอบกลับจริงที่สุ่มตรวจยังไม่มีฟิลด์ประเภท
+
+ผลตรวจรอบอัปเดตคู่มือผ่าน Backend **203 เทสต์** และ Frontend **6 เทสต์** ตรวจ dependency ด้วย `uv pip check` และเทียบ method กับ path ใน README ตรงกับ FastAPI OpenAPI ครบ **59 รายการ**
 
 ชุดทดสอบครอบคลุมการเลือก crop การจับคู่หลักฐาน การทิ้งงานค้างก่อน Seek การบันทึกข้ามการเริ่ม Backend ใหม่ การแยกทะเบียนสองและสามบรรทัด จังหวัดกำกวม เกณฑ์ Classifier การจัดคิวค้นทะเบียนกลาง รวมถึง CSV/XLSX และ Preview API การทดสอบ Registry ใช้ Mock Response การวัดความแม่นยำของโมเดลต้องใช้ภาพจริงที่มีคำตอบอ้างอิง
 

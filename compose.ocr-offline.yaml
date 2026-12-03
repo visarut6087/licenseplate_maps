@@ -1,0 +1,10 @@
+# Use a complete OCR base model already present on the Docker host.
+services:
+  backend:
+    volumes:
+      - type: bind
+        source: ${LPR_OCR_BASE_DIR:-./model/ocr-base}
+        target: /app/model/ocr-base
+        read_only: true
+        bind:
+          create_host_path: false

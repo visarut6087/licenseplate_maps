@@ -10,9 +10,10 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from ..history_csv import bangkok_day
-from ..ocr_logging import UNVERIFIED_OCR, confirmation_reason, lifecycle_log, registry_eligibility_reason
+from ..ocr_logging import confirmation_reason, lifecycle_log
+from ..ocr_postprocessing import VEHICLE_LABELS
 from ..registry_status import registry_status_display
-from ..thai_plate import PLATE_REGIONS, PROVINCES, normalized
+from ..thai_plate import PLATE_REGIONS, normalized
 from .exceptions import CentralError, InvalidResponse, TransientCentralError
 from .schema import SearchRequest, normalize_registry_plate
 
@@ -25,14 +26,18 @@ CONSENSUS_WAIT_SECONDS = 60
 OWNER_FIELDS = dict(rg_id='rg_id', rg_lnumber='registered_plate', biog_name='owner_name', biog_posname='position',
                     biog_unitname='unit_name', rg_brand='brand', rg_model='model', rg_color='color',
                     rg_province='province_code', rg_owner='rg_owner', has_vehicle_image='has_vehicle_image',
-                    has_license_file='has_license_file', has_tax_file='has_tax_file')
+                    has_license_file='has_license_file', has_tax_file='has_tax_file',
+                    vehicle_type='central_vehicle_type')
 log = logging.getLogger(__name__)
 
 
 def lookup_plate(event):
     # The validator also supports older three-line motorcycle records.
-    lines = [line for raw in event['plate_number'].splitlines() if (line := normalized(raw))]
-    if event.get('classification_class_id') == 1 and len(lines) == 3 and lines[1] in PLATE_REGIONS:
+    plate = event.get('plate_number')
+    if not isinstance(plate, str):
+        return ''
+    lines = [line for raw in plate.splitlines() if (line := normalized(raw))]
+    if len(lines) == 3 and lines[1] in PLATE_REGIONS:
         return lines[0] + lines[2]
     return ''.join(lines)
 
@@ -86,13 +91,13 @@ class EventRegistryLookup:
         if db.execute('SELECT 1 FROM vehicle_event_registry WHERE event_id=?', (event_id,)).fetchone():
             return True
         verification_reason = confirmation_reason(event)
-        reason = registry_eligibility_reason(event)
+        plate = lookup_plate(event)
         event['ocr_consensus_status'] = (
             'PENDING' if verification_reason == 'OCR_CONSENSUS_PENDING' else
             'UNCONFIRMED' if verification_reason else 'CONFIRMED'
         )
-        if reason:
-            status = 'REVIEW'
+        if not plate:
+            status, reason = 'REVIEW', verification_reason or 'MISSING_PLATE'
         elif not self.enabled:
             status, reason = 'NOT_CHECKED', 'registry_disabled'
         elif self.service is None:
@@ -105,7 +110,7 @@ class EventRegistryLookup:
             deadline = time() + CONSENSUS_WAIT_SECONDS if event['ocr_consensus_status'] == 'PENDING' else 0
             db.execute('''INSERT INTO vehicle_event_registry(event_id, plate, status, pending_payload, verification_deadline)
                 VALUES (?, ?, 'PENDING', ?, ?)''',
-                       (event_id, lookup_plate(event), json.dumps(event, ensure_ascii=False), deadline))
+                       (event_id, plate, json.dumps(event, ensure_ascii=False), deadline))
             lifecycle_log.info('[CONSENSUS] event_id=%s status=%s', event_id, event['ocr_consensus_status'])
             lifecycle_log.info('[REGISTRY_QUEUE] Event queued event_id=%s source_id=%s status=ENQUEUED elapsed_ms=%.1f',
                                event_id, event['source_id'], (monotonic() - start) * 1000)
@@ -145,7 +150,8 @@ class EventRegistryLookup:
 
     def store_result(self, db, event, status, reason, owner=None, checked_at=None, *, match_status=None):
         registry = dict(status=status, reason=reason, checked_at=checked_at,
-                        **{target: (owner or {}).get(source) for source, target in OWNER_FIELDS.items()})
+                        **{target: (owner or {}).get(source) for source, target in OWNER_FIELDS.items()
+                           if source != 'vehicle_type' or (owner or {}).get(source)})
         if match_status is not None:
             registry['match_status'] = match_status
         self.storage.finalize(db, event, registry)
@@ -248,25 +254,29 @@ class EventRegistryLookup:
 
     def finalize_verified(self, db, event, result):
         status, reason, owner, checked_at = result
+        # On a retry, start from the same local decision and add only the latest Central result.
+        event.setdefault('local_vehicle_type', event.get('vehicle_type') or 'Unknown')
+        event.setdefault('local_vehicle_type_source', event.get('vehicle_type_source'))
+        event['vehicle_type'] = event['local_vehicle_type']
+        event['vehicle_type_source'] = event['local_vehicle_type_source']
+        if event['vehicle_type'] in VEHICLE_LABELS:
+            event['vehicle_type_display'] = VEHICLE_LABELS[event['vehicle_type']]
         verification_reason = confirmation_reason(event)
         if verification_reason:
             if verification_reason == 'OCR_CONSENSUS_PENDING':
                 verification_reason = ('OCR_VERIFICATION_EXPIRED' if event.get('ocr_consensus_status') == 'PENDING'
                                        else 'OCR_CONFIRMATION_UNAVAILABLE')
             event['ocr_consensus_status'] = 'UNCONFIRMED'
-            match_status = 'EXACT_MATCH' if status == 'MATCHED' else status
-            self.store_result(db, event, 'REVIEW', event.get('ocr_verification_reason') or verification_reason,
-                              checked_at=checked_at, match_status=match_status)
+            if not event.get('ocr_verification_reason'):
+                event['ocr_verification_reason'] = verification_reason
+        if event.get('ocr_verification_reason') == 'OCR_IDENTITY_CHANGED':
+            self.store_result(db, event, 'REVIEW', 'OCR_IDENTITY_CHANGED', checked_at=checked_at,
+                              match_status='EXACT_MATCH' if status == 'MATCHED' else status)
             return
-        if status == 'MATCHED':
-            central_province = owner.get('rg_province')
-            # Only an official province name is comparable without a verified code mapping.
-            central_province = (normalized(central_province).removeprefix('จังหวัด')
-                                if isinstance(central_province, str) else None)
-            if central_province in PROVINCES and central_province != event.get('province'):
-                self.store_result(db, event, 'REVIEW', 'PROVINCE_CONFLICT', checked_at=checked_at,
-                                  match_status='EXACT_MATCH')
-                return
+        central_type = (owner or {}).get('vehicle_type')
+        if status == 'MATCHED' and central_type in ('Car', 'Motorcycle'):
+            event.update(vehicle_type=central_type, vehicle_type_display=VEHICLE_LABELS[central_type],
+                         vehicle_type_source='CENTRAL')
         self.store_result(db, event, status, reason, owner, checked_at)
 
     def release_claim(self, event_id, claim, *, delay=0):
@@ -291,10 +301,11 @@ class EventRegistryLookup:
             if not job:
                 return None
             event = json.loads(job[1])
-            if registry_eligibility_reason(event):
+            plate = lookup_plate(event)
+            if not plate:
                 return None
             db.execute("UPDATE vehicle_event_registry SET status='PENDING', reason=NULL, plate=? WHERE event_id=?",
-                       (lookup_plate(event), event_id))
+                       (plate, event_id))
         return dict(event_id=event_id, source_id=job[0], registration_status='PENDING',
                     registration_status_display=registry_status_display('PENDING'), registration_reason=None, owner=None)
 
@@ -331,7 +342,9 @@ class EventRegistryLookup:
             if self.stop.is_set():
                 raise InterruptedError()
             renew_claim()
-            query = SearchRequest(plate=plate, offset=offset)
+            # The manual search validates input format. The worker sends the OCR text
+            # as an encoded query value and still requires an exact match on return.
+            query = SearchRequest.model_construct(plate=plate, offset=offset)
             page = self.service.lookup_page(query, event_id=event_id)
             for row in page.items:
                 if row.rg_lnumber is None or not (registered_plate := normalize_registry_plate(str(row.rg_lnumber))):

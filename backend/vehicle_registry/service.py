@@ -80,6 +80,20 @@ class RegistryService:
         values['documents_available'] = bool(self.client.settings.api_key)
         values.update(flags)
         overrides = self.client.settings.mapping
+        # Require a type supplied by Central. Brand, model and OCR are independent evidence.
+        type_fields = (overrides['vehicle_type'],) if 'vehicle_type' in overrides else (
+            'vehicle_type', 'rg_vehicle_type', 'rg_type')
+        types = set()
+        for field in type_fields:
+            value = self.safe_value(fields.get(field.casefold()))
+            if isinstance(value, str):
+                label = ''.join(value.casefold().split())
+                if label in ('car', 'automobile', 'passengercar', 'รถยนต์', 'รถยนต์นั่งส่วนบุคคล'):
+                    types.add('Car')
+                elif label in ('motorcycle', 'motorbike', 'รถจักรยานยนต์', 'มอเตอร์ไซค์'):
+                    types.add('Motorcycle')
+        if len(types) == 1:
+            values['vehicle_type'] = types.pop()
         for alias, name in LEGACY_FIELDS.items():
             if alias in overrides:
                 mapped = fields.get(overrides[alias].casefold())

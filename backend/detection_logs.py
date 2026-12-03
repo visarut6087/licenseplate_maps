@@ -30,6 +30,7 @@ SOURCE = "COALESCE(NULLIF(source, ''), json_extract(payload, '$.source_id'))"
 VEHICLE = "COALESCE(NULLIF(trim(json_extract(payload, '$.vehicle_type')), ''), 'Unknown')"
 STATUS = "CASE upper(trim(json_extract(payload, '$.validation_status'))) " \
          "WHEN 'VALID' THEN 'VALID' WHEN 'INVALID' THEN 'INVALID' WHEN 'REVIEW' THEN 'REVIEW' ELSE 'NOT_EVALUATED' END"
+DISPLAY_STATUS = f"CASE WHEN central_owner_match(payload) THEN 'VALID' ELSE {STATUS} END"
 URL = re.compile(r"(?:rtsps?|https?)://[^\s<>]+", re.IGNORECASE)
 LIST_FIELDS = (
     'detected_at', 'source_name', 'source_kind', 'plate_number', 'digits', 'province', 'vehicle_type', 'ocr_confirmation',
@@ -48,7 +49,7 @@ DETAIL_FIELDS = LIST_FIELDS + (
 )
 EXPORT_EXTRA = ['source_kind', 'camera_id', 'detector_probability', 'classification_confidence',
                 'vehicle_type_source', 'classification_class_id', 'classification_reason',
-                'validation_status', 'validation_reason', 'validation_rule', 'history_origin',
+                'validation_status', 'validation_reason', 'validation_rule', 'display_status', 'acceptance_source', 'history_origin',
                 'ocr_confidence', 'ocr_confidence_status', 'ocr_display_reason', 'track_id',
                 'characters', 'ocr_confirmation', 'ocr_consensus_frames', 'province_status',
                 'province_match_method', 'province_match_score', 'classifier_vehicle_type',
@@ -79,14 +80,14 @@ def filter_sql(filters):
     predicates, params = [], []
     if filters.scope != 'all':
         condition = 'IS NULL' if filters.scope == 'passed' else 'IS NOT NULL'
-        predicates.append(f'ocr_display_reason(payload) {condition}')
+        predicates.append(f'log_review_reason(payload) {condition}')
     if query := filters.q.strip():
         predicates.append('(' + ' OR '.join(
             f"instr(lower(coalesce(json_extract(payload, '$.{key}'), '')), lower(?)) > 0"
             for key in ('plate_number', 'province', 'source_name')) + ')')
         params.extend([query] * 3)
     for column, operator, value in (
-        (SOURCE, '=', filters.source_id), (VEHICLE, '=', filters.vehicle_type), (STATUS, '=', filters.status),
+        (SOURCE, '=', filters.source_id), (VEHICLE, '=', filters.vehicle_type), (DISPLAY_STATUS, '=', filters.status),
         ('day', '>=', filters.date_from), ('day', '<=', filters.date_to),
     ):
         if value:
@@ -107,8 +108,22 @@ def decode_payload(payload):
     return data if isinstance(data, dict) else {}
 
 
-def register_ocr_filter(db):
-    db.create_function('ocr_display_reason', 1, lambda payload: display_reason(decode_payload(payload)),
+def central_owner_match(event):
+    registry = event.get('registry')
+    if not isinstance(registry, dict) or registry.get('status') != 'MATCHED':
+        return False
+    name = registry.get('owner_name')
+    return isinstance(name, str) and bool(name.strip())
+
+
+def log_review_reason(event):
+    return None if central_owner_match(event) else display_reason(event)
+
+
+def register_log_filters(db):
+    db.create_function('central_owner_match', 1, lambda payload: central_owner_match(decode_payload(payload)),
+                       deterministic=True)
+    db.create_function('log_review_reason', 1, lambda payload: log_review_reason(decode_payload(payload)),
                        deterministic=True)
 
 
@@ -117,6 +132,10 @@ def event_data(row, detail=False, supplemental=None):
     data = decode_payload(payload)
     # The event index determines list membership. Evidence can supplement display fields.
     confidence, reason = ocr_confidence(data), display_reason(data)
+    central_match = central_owner_match(data)
+    acceptance_source = 'OCR' if reason is None else None
+    if acceptance_source is None and central_match:
+        acceptance_source = 'CENTRAL'
     if supplemental:
         data = supplemental | {key: value for key, value in data.items() if value is not None and value != ''}
     fields = DETAIL_FIELDS if detail else LIST_FIELDS
@@ -142,7 +161,9 @@ def event_data(row, detail=False, supplemental=None):
         result['normalized_ocr'] = {key: redact(value) for key, value in ocr_logging.normalized_ocr(data['normalized_ocr']).items()
                                     if value is None or isinstance(value, str)}
     result.update(id=event_id, order=sequence, source_id=redact(source_id or data.get('source_id')),
-                  validation_status=status, history_origin=origin, ocr_confidence=confidence,
+                  validation_status=status, display_status='VALID' if central_match else status,
+                  acceptance_source=acceptance_source,
+                  history_origin=origin, ocr_confidence=confidence,
                   ocr_confidence_status='UNAVAILABLE' if confidence is None else 'AVAILABLE',
                   ocr_display_reason=redact(reason))
     return result
@@ -199,7 +220,7 @@ def search(request: Request, filters: Annotated[LogPage, Query()]):
     where, params = filter_sql(filters)
     storage = request.app.state.storage
     with history_connection(storage) as db:
-        register_ocr_filter(db)
+        register_log_filters(db)
         db.execute('BEGIN')
         indexed = db.execute('SELECT COALESCE(MAX(sequence), 0) FROM indexed_events').fetchone()[0]
         csv_revision = db.execute('SELECT COALESCE(MAX(sequence), 0) FROM csv_history').fetchone()[0]
@@ -211,7 +232,7 @@ def search(request: Request, filters: Annotated[LogPage, Query()]):
             where += " AND (history_origin='csv' OR sequence <= ?)"
             params.append(filters.indexed_through)
         counts = dict.fromkeys(('VALID', 'INVALID', 'REVIEW', 'NOT_EVALUATED'), 0)
-        counts.update(db.execute(f'SELECT {STATUS} AS validation, count(*) FROM log_events{where} GROUP BY validation', params))
+        counts.update(db.execute(f'SELECT {DISPLAY_STATUS} AS validation, count(*) FROM log_events{where} GROUP BY validation', params))
         rows = db.execute(select_events() + where + ' ORDER BY sequence DESC, id DESC LIMIT ? OFFSET ?',
                           (*params, filters.limit, filters.offset))
         return dict(items=[public_event(event_data(row)) for row in rows], total=sum(counts.values()), counts=counts, through=through,
@@ -277,7 +298,7 @@ def filter_options(request: Request):
 
 def filtered_rows(storage, where, params, csv_safe):
     with history_connection(storage) as db:
-        register_ocr_filter(db)
+        register_log_filters(db)
         for row in db.execute(select_events() + where + ' ORDER BY sequence DESC, id DESC', params):
             event = event_data(row, detail=True)
             if csv_safe:

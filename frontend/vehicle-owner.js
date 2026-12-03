@@ -10,7 +10,7 @@
   const ownerFields = [
     ['rg_id', 'Registration ID'], ['rg_lnumber', 'ทะเบียนในระบบกลาง'], ['biog_name', 'ผู้ลงทะเบียน'],
     ['biog_unitname', 'หน่วยงาน'], ['biog_posname', 'ตำแหน่ง'], ['rg_brand', 'ยี่ห้อ'],
-    ['rg_model', 'รุ่น / ประเภทรถ'], ['rg_color', 'สีรถ'], ['rg_province', 'รหัสจังหวัด'],
+    ['rg_model', 'รุ่น'], ['vehicle_type', 'ประเภทจากทะเบียนกลาง'], ['rg_color', 'สีรถ'], ['rg_province', 'รหัสจังหวัด'],
     ['rg_owner', 'ค่า rg_owner'], ['has_vehicle_image', 'ภาพรถ'],
     ['has_license_file', 'เอกสารทะเบียน'], ['has_tax_file', 'เอกสารภาษี'],
   ];
@@ -106,8 +106,8 @@
 
     owner(event) {
       const state = this.result(event);
-      return state.registration_status === 'MATCHED' && !['PENDING', 'UNCONFIRMED'].includes(state.ocr_consensus_status)
-        ? state.owner : null;
+      return state.registration_status === 'MATCHED' && !state.verification_pending
+        && state.ocr_consensus_status !== 'PENDING' ? state.owner : null;
     }
 
     renderRegistrant(cell, event, fallback = this.status(event)) {
@@ -160,8 +160,8 @@
         const title = document.createElement('dt');
         const value = document.createElement('dd');
         title.textContent = label;
-        value.textContent = typeof owner[field] === 'boolean' ? (owner[field] ? 'มีข้อมูล' : 'ไม่มีข้อมูล')
-          : owner[field] ?? '-';
+        value.textContent = field === 'vehicle_type' && owner.vehicle_type ? VehicleOwners.vehicleDisplay(owner)
+          : typeof owner[field] === 'boolean' ? (owner[field] ? 'มีข้อมูล' : 'ไม่มีข้อมูล') : owner[field] ?? '-';
         fields.append(title, value);
       }
       root.replaceChildren(heading, plate, status, fields);

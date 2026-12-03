@@ -65,6 +65,7 @@ def test_postgresql_projection_keeps_event_and_evidence_contract():
     assert (result['id'], result['order'], result['source_kind']) == ('event-1', 19, 'video')
     assert result['track_id'] == 2
     assert result['normalized_ocr'] == {'plate_number': 'AA1234'}
+    assert result['registry']['rg_id'] == '22'
     assert result['registry']['owner_name'] == 'Fixture Owner'
     assert result['full_image'] == image['local_staging_path']
     assert result['full_upload_status'] == 'PENDING'

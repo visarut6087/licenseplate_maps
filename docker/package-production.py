@@ -17,8 +17,8 @@ REQUIRED_MODELS = {
 }
 ROOT_FILES = {
     '.dockerignore', '.env.example', '.gitignore', 'README.md', 'compose.yaml',
-    'compose.gpu.yaml', 'compose.production.yaml', 'compose.postgres-client.yaml',
-    'compose.postgres-tls.yaml',
+    'compose.gpu.yaml', 'compose.ocr-offline.yaml', 'compose.production.yaml',
+    'compose.postgres-client.yaml', 'compose.postgres-tls.yaml', 'requirements.txt',
 }
 PRIVATE_SUFFIXES = {'.pem', '.crt', '.cer', '.key', '.p12', '.pfx', '.sqlite', '.sqlite3', '.db', '.mp4', '.log'}
 
@@ -32,7 +32,8 @@ def deployment_files():
         path = Path(name)
         if name.startswith(('backend/', 'frontend/', 'docker/', 'model/ocr/')):
             if (path.suffix.lower() not in PRIVATE_SUFFIXES
-                    and not any(part == '.env' or part.startswith('.env.') for part in path.parts)):
+                    and not any(part in {'.cache', '__pycache__', '.env'} or part.startswith('.env.')
+                                for part in path.parts)):
                 names.add(name)
     for name in sorted(names):
         path = ROOT / name

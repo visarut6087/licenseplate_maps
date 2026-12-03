@@ -20,7 +20,9 @@ import backend.app as app_module
 import backend.sources as sources_module
 import backend.storage as storage_module
 from backend.history_csv import REGISTRY_CSV_FIELDS
+from backend.ocr_postprocessing import postprocess_ocr
 from backend.pipeline import parse_ocr
+from backend.postgres_import import registry_rows, timestamp, validated_event
 from backend.sources import Source
 from backend.storage import Storage
 from backend.vehicle_registry import config, event_lookup, router as router_module
@@ -169,7 +171,7 @@ def test_lookup_for_each_event_with_exact_match_and_private_storage(registry):
                   save(storage, FOURTH, 'camera', 'camera-b'), save(storage, THIRD, 'camera', 'camera-b'),
                   save(storage, '222', validation_status='VALID', ocr_confidence=.99),
                   historical]
-        status = ['MATCHED', 'NOT_REGISTERED', 'MATCHED', 'NOT_REGISTERED', 'MATCHED', 'REVIEW', 'NOT_CHECKED']
+        status = ['MATCHED', 'NOT_REGISTERED', 'MATCHED', 'NOT_REGISTERED', 'MATCHED', 'NOT_REGISTERED', 'NOT_CHECKED']
         rows = wait_for_result(client, events, status)
         for event, expected in zip(events[:-1], status):
             assert_final_snapshot(storage, event, expected)
@@ -187,7 +189,7 @@ def test_lookup_for_each_event_with_exact_match_and_private_storage(registry):
         assert rows[events[4]['id']]['owner']['biog_name'] == 'Camera owner 2'
         assert rows[events[4]['id']]['owner']['rg_province'] == '011'
         assert rows[events[1]['id']]['owner'] is rows[events[3]['id']]['owner'] is None
-        assert upstream.calls == [(FIRST, 0), (SECOND, 0), (THIRD, 0), (FOURTH, 0), (THIRD, 0)]
+        assert upstream.calls == [(FIRST, 0), (SECOND, 0), (THIRD, 0), (FOURTH, 0), (THIRD, 0), ('222', 0)]
         query = {'event_id': events[0]['id']}
         assert client.get(EVENTS, params=query).json()[0]['owner']['biog_name'] == 'Video owner'
         assert client.get(EVENTS, params={'event_id': '../invalid'}).status_code == 422
@@ -209,10 +211,10 @@ def test_lookup_for_each_event_with_exact_match_and_private_storage(registry):
             assert all(field not in response.text for field in REGISTRY_CSV_FIELDS)
         assert client.get('/api/detection-logs/' + events[0]['id']).status_code == 200
         assert wait_for_result(client, events[:1], ['MATCHED'])[events[0]['id']]['owner']['biog_name'] == 'Video owner'
-    assert len(upstream.calls) == 5
+        assert len(upstream.calls) == 6
 
 
-def test_mp4_and_rtsp_send_only_complete_confirmed_ocr_plates_to_central(registry):
+def test_mp4_and_rtsp_look_up_plates_even_when_ocr_needs_review(registry):
     storage, upstream = registry
     inputs = iter([
         '6กล453\nกรุงเทพมหานคร', '6กล453\nกรุงเทพมหานคร',
@@ -241,10 +243,10 @@ def test_mp4_and_rtsp_send_only_complete_confirmed_ocr_plates_to_central(registr
         assert [event['source_kind'] for event in events] == ['video', 'camera', 'camera', 'camera']
         assert [event['province_status'] for event in events[-2:]] == ['UNKNOWN', 'VALID']
         assert events[-1]['validation_reason'] == 'VEHICLE_TYPE_CONFLICT'
-        rows = wait_for_result(client, events, ['MATCHED', 'MATCHED', 'REVIEW', 'REVIEW'])
+        rows = wait_for_result(client, events, ['MATCHED'] * 4)
         assert rows[events[0]['id']]['owner']['rg_lnumber'] == '6กล453'
         assert rows[events[1]['id']]['owner']['rg_lnumber'] == '1ขฐ9959'
-    assert upstream.calls == [('6กล453', 0), ('1ขฐ9959', 0)]
+    assert upstream.calls == [('6กล453', 0), ('1ขฐ9959', 0), ('1ขฐ9959', 0), ('1ขฐ9959', 0)]
 
 
 def submit_consensus_frame(manager, source, plate, frame_number):
@@ -316,7 +318,7 @@ def test_changed_plate_rejects_old_owner_even_when_first_lookup_returns_late(reg
     assert upstream.calls == [(FIRST, 0), (SECOND, 0)]
 
 
-def test_staged_unverified_match_recovers_without_releasing_owner_after_restart(registry):
+def test_exact_match_recovers_after_restart_without_promoting_ocr_verification(registry):
     storage, upstream = registry
     central = CentralClient(config.CentralSettings.from_env(), httpx.MockTransport(upstream))
     try:
@@ -331,7 +333,7 @@ def test_staged_unverified_match_recovers_without_releasing_owner_after_restart(
             db.execute('UPDATE vehicle_event_registry SET verification_deadline=0 WHERE event_id=?', (event['id'],))
         assert second.process_one()
         row = second.event_results([event['id']])[0]
-        assert row['registration_status'] == 'REVIEW' and row['owner'] is None and not row['verification_pending']
+        assert row['registration_status'] == 'MATCHED' and row['owner'] and not row['verification_pending']
         assert row['ocr_consensus_status'] == 'UNCONFIRMED'
         assert_registry_csvs(reopened, [event])
     finally:
@@ -339,19 +341,50 @@ def test_staged_unverified_match_recovers_without_releasing_owner_after_restart(
     assert upstream.calls == [(FIRST, 0)]
 
 
-def test_conflicting_official_province_blocks_even_confirmed_exact_match(registry):
+def test_conflicting_official_province_does_not_block_unique_plate_match(registry):
     storage, upstream = registry
     upstream.reply = lambda plate, _: central_page(owner(plate) | {'rg_province': 'จังหวัดเชียงใหม่'})
     with TestClient(app_module.app, base_url='http://localhost', client=('127.0.0.1', 50000)) as client:
         event = save(storage, FIRST)
-        result = wait_for_result(client, [event], ['REVIEW'])[event['id']]
-        assert result['registry_match_status'] == 'EXACT_MATCH'
-        assert result['registration_reason'] == 'PROVINCE_CONFLICT' and result['owner'] is None
+        result = wait_for_result(client, [event], ['MATCHED'])[event['id']]
+        assert result['owner']['rg_province'] == 'จังหวัดเชียงใหม่'
+        assert assert_final_snapshot(storage, event, 'MATCHED')['province'] == 'กรุงเทพมหานคร'
     assert_registry_csvs(storage, [event])
 
 
-@pytest.mark.parametrize(('frame_count', 'expected'), [(1, 'REVIEW'), (4, 'MATCHED')])
-def test_mp4_eof_does_not_wait_for_or_cancel_registry(registry, monkeypatch, tmp_path, frame_count, expected):
+@pytest.mark.parametrize(('raw', 'class_id', 'confidence', 'central', 'kind', 'source', 'status'), [
+    ('1กก\nกรุงเทพมหานคร\n123', 1, .60, None, 'Motorcycle', 'OCR_PATTERN', 'NOT_REGISTERED'),
+    ('1กก123', 1, .60, {'vehicle_type': 'Car'}, 'Car', 'CENTRAL', 'MATCHED'),
+    ('กษ353\nกรุงเทพมหานคร', 0, .96, {'vehicle_type': 'รถจักรยานยนต์'}, 'Motorcycle', 'CENTRAL', 'MATCHED'),
+    ('1กก123', 1, .60, {'rg_model': 'Motorcycle'}, 'Unknown', None, 'MATCHED'),
+])
+def test_vehicle_type_uses_central_then_local_evidence(registry, raw, class_id, confidence,
+                                                      central, kind, source, status):
+    storage, upstream = registry
+    ocr = postprocess_ocr(parse_ocr(raw, dict(vehicle_type='model-label', classification_class_id=class_id,
+                                             classification_confidence=confidence, ocr_confidence=.96)))
+    plate = ocr.pop('plate_number')
+    upstream.reply = lambda search, _: central_page(owner(search) | central) if central is not None else central_page()
+    with TestClient(app_module.app, base_url='http://localhost', client=('127.0.0.1', 50000)) as client:
+        event = save(storage, plate, **ocr)
+        wait_for_result(client, [event], [status])
+        saved = assert_final_snapshot(storage, event, status)
+        assert saved['vehicle_type'] == kind and saved['vehicle_type_source'] == source
+        assert saved['classifier_vehicle_type'] == ocr['classifier_vehicle_type']
+        assert saved['local_vehicle_type'] == ocr['vehicle_type']
+        assert saved['raw_ocr'] == raw and saved['validation_status'] == ocr['validation_status']
+        sql_event = validated_event(saved['id'], saved, saved['order'], timestamp(saved['detected_at']))
+        assert sql_event['vehicle_type'] == kind and sql_event['metadata'].obj['vehicle_type_source'] == source
+        sql_registry, _ = registry_rows(saved['id'], saved)
+        if status == 'MATCHED':
+            assert sql_registry['owner_name'] == 'Fixture owner'
+        item, = client.get('/api/detection-logs').json()['items']
+        assert item['vehicle_type'] == kind
+    assert upstream.calls == [(plate, 0)]
+
+
+@pytest.mark.parametrize('frame_count', [1, 4])
+def test_mp4_eof_does_not_wait_for_or_cancel_registry(registry, monkeypatch, tmp_path, frame_count):
     storage, upstream = registry
     started, release = Event(), Event()
     monkeypatch.setattr(sources_module, 'INTERVAL', .01)
@@ -387,11 +420,12 @@ def test_mp4_eof_does_not_wait_for_or_cancel_registry(registry, monkeypatch, tmp
             assert manager.remove(source.id)
         finally:
             release.set()
-        result = wait_for_result(client, [event], [expected])[event['id']]
-        if expected == 'REVIEW':
-            assert result['owner'] is None and result['registration_reason'] == 'OCR_VIDEO_ENDED'
+        result = wait_for_result(client, [event], ['MATCHED'])[event['id']]
+        assert result['owner']
+        if frame_count == 1:
+            assert result['ocr_consensus_status'] == 'UNCONFIRMED'
         stored = storage.list()
-        assert len(stored) == 1 and stored[0]['registry']['status'] == expected
+        assert len(stored) == 1 and stored[0]['registry']['status'] == 'MATCHED'
     assert_registry_csvs(storage, [event])
     assert upstream.calls == [('6กล453', 0)]
 

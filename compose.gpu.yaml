@@ -3,6 +3,7 @@ services:
     build:
       args:
         PYTORCH_INDEX_URL: https://download.pytorch.org/whl/cu128
+        SETUPTOOLS_REQUIREMENT: "setuptools>=78.1.1,<82"
     image: licenseplate-maps-backend:cuda
     gpus: all
     environment:

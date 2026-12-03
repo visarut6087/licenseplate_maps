@@ -72,7 +72,9 @@ def record_event_alerts(db, event, detected_at, *, can_read_access):
               AND (area_id IS NULL OR area_id=%s) AND (camera_id IS NULL OR camera_id=%s)
               AND valid_from<=%s AND (valid_until IS NULL OR valid_until>%s)
             ORDER BY watchlist_id""", (normalized(event.get('plate_number')), event.get('province'),
-                                       event.get('vehicle_type'), area_id, camera_id, detected_at, detected_at)).fetchall()
+                                       event.get('ocr_validation_vehicle_type',
+                                                 event.get('local_vehicle_type', event.get('vehicle_type'))),
+                                       area_id, camera_id, detected_at, detected_at)).fetchall()
     for alert in evaluate_event(event, matches, access_status):
         deduplication_key = f"event:{event['id']}:{alert.kind}:{alert.watchlist_id or 0}"
         inserted = db.execute("""INSERT INTO lpr.alert_events

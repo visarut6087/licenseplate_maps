@@ -179,6 +179,10 @@ def test_ocr_layout_recovery_keeps_original_classification(raw, class_id, plate,
     ({'lines': ['2กข 1234', 'เชียงใหม่'], 'characters': 'กข'}, 0, ('2กข1234', 'กข', '1234', 'เชียงใหม่'), None),
     ({'plate_number': 'กรุงเทพมหานคร', 'characters': 222, 'province': 'สยท'}, 1,
      ('สยท222', 'สยท', '222', 'กรุงเทพมหานคร'), None),
+    ({'plate_number': '222', 'characters': 'สยท กรุงเทพมหานคร'}, 1,
+     ('สยท222', 'สยท', '222', 'กรุงเทพมหานคร'), None),
+    ({'plate_number': '222', 'characters': 'สยท กรุงเทพมหานคร', 'province': 'เชียงใหม่'}, 1,
+     ('สยท222', 'สยท', '222', None), 'AMBIGUOUS_OCR'),
     ({'plate_number': 222}, 1, ('', '', '222', None), 'INCOMPLETE_PLATE'),
     ({'plate_number': 222, 'province': 'กรุงเทพมหานคร'}, 1, ('', '', '222', 'กรุงเทพมหานคร'), 'INCOMPLETE_PLATE'),
     ({'characters': 'สยท', 'province': 'กรุงเทพมหานคร'}, 1, ('', 'สยท', '', 'กรุงเทพมหานคร'), 'INCOMPLETE_PLATE'),
@@ -204,12 +208,14 @@ def test_normalization_by_content(payload, class_id, expected, reason):
      '1ขฐ9959', 'Motorcycle', 'Motorcycle', None),
     ('1ขฐ\nกรุงเทพมหานคร\n9959', 0, .95, '1ขฐ9959', 'Motorcycle', 'Unknown', 'VEHICLE_TYPE_CONFLICT'),
     ('6กล453\nกรุงเทพมหานคร', 1, .95, '6กล453', 'Car', 'Unknown', 'VEHICLE_TYPE_CONFLICT'),
-    ('1ขฐ\nกรุงเทพมหานคร\n9959', 1, .70, '1ขฐ9959', 'Motorcycle', 'Unknown', 'LOW_CLASSIFICATION_CONFIDENCE'),
-    ('1ขฐ\nกรุงเทพมหานคร\n9959', 1, None, '1ขฐ9959', 'Motorcycle', 'Unknown', 'CLASSIFIER_CONFIDENCE_UNAVAILABLE'),
-    ('1ขฐ\nกรุงเทพมหานคร\n9959', None, .99, '1ขฐ9959', 'Motorcycle', 'Unknown', 'UNKNOWN_VEHICLE'),
+    ('1ขฐ\nกรุงเทพมหานคร\n9959', 1, .70, '1ขฐ9959', 'Motorcycle', 'Motorcycle', 'LOW_CLASSIFICATION_CONFIDENCE'),
+    ('1ขฐ\nกรุงเทพมหานคร\n9959', 1, None, '1ขฐ9959', 'Motorcycle', 'Motorcycle', 'CLASSIFIER_CONFIDENCE_UNAVAILABLE'),
+    ('1ขฐ\nกรุงเทพมหานคร\n9959', None, .99, '1ขฐ9959', 'Motorcycle', 'Motorcycle', 'UNKNOWN_VEHICLE'),
     ('{"plate_number":"6กล453","province":"กรุงเทพมหานคร"}', 1, .80, '6กล453', 'Ambiguous', 'Motorcycle', None),
-    ('1ขฐ\nกรุงเทพมหานคร', 1, .91, '', 'Unknown', 'Unknown', 'INCOMPLETE_PLATE'),
-    ('1ข*ฐ\nกรุงเทพมหานคร\n9959', 1, .91, '', 'Unknown', 'Unknown', 'INCOMPLETE_PLATE'),
+    ('{"plate_number":"222","characters":"สยท กรุงเทพมหานคร"}', 1, .958,
+     'สยท222', 'Motorcycle', 'Motorcycle', None),
+    ('1ขฐ\nกรุงเทพมหานคร', 1, .91, '', 'Unknown', 'Motorcycle', 'INCOMPLETE_PLATE'),
+    ('1ข*ฐ\nกรุงเทพมหานคร\n9959', 1, .91, '', 'Unknown', 'Motorcycle', 'INCOMPLETE_PLATE'),
 ])
 def test_final_vehicle_type_requires_classifier_and_compatible_structure(raw, class_id, score, plate, structure,
                                                                      category, reason):
@@ -223,8 +229,21 @@ def test_final_vehicle_type_requires_classifier_and_compatible_structure(raw, cl
     assert result['validation_status'] == ('REVIEW' if reason else 'VALID')
     if category == 'Unknown':
         assert result['vehicle_type_display'] == 'ไม่ทราบประเภท'
+    if reason == 'INCOMPLETE_PLATE':
+        assert result['vehicle_type_source'] == 'YOLO'
+        assert result['ocr_validation_vehicle_type'] == 'Unknown'
     if reason:
         assert display_reason(result) is not None
+
+
+def test_no_classification_uses_unambiguous_ocr_for_display():
+    raw = '{"plate_number":"กษ 353","characters":"กษ","digits":"353","province":"ลพบุรี"}'
+    result = postprocess_ocr(parse_ocr(raw, {'classification_reason': 'NO_CLASSIFICATION'}))
+    assert result['plate_number'] == 'กษ353'
+    assert result['vehicle_type'] == 'Car'
+    assert result['vehicle_type_source'] == 'OCR_PATTERN'
+    assert result['ocr_validation_vehicle_type'] == 'Unknown'
+    assert (result['validation_status'], result['validation_reason']) == ('REVIEW', 'NO_CLASSIFICATION')
 
 
 @pytest.mark.parametrize(('name', 'province', 'method'), [

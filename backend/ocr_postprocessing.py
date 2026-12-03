@@ -112,6 +112,16 @@ def parse_ocr(raw, classification=None, *, allow_missing_plate=False):
     lines = [line for line in lines if line]
     regions, groups, serials, full_numbers = set(), set(), set(), {}
     components = set()
+    # OCR can put the category and province together in the characters field.
+    # Split only when both parts are recognized independently.
+    characters = values.get('characters', '').split(maxsplit=1)
+    if len(characters) == 2:
+        group_part, province_part = map(normalized, characters)
+        province_part = province_part.removeprefix('จังหวัด')
+        group_is_valid = re.fullmatch(CAR_GROUP, group_part) or re.fullmatch(MOTORCYCLE_GROUP, group_part)
+        if group_is_valid and province_part in PROVINCES:
+            values['characters'] = group_part
+            regions.add(province_part)
     for value in (*values.values(), *lines):
         compact = normalized(value)
         region = compact.removeprefix('จังหวัด')
@@ -200,9 +210,24 @@ def postprocess_ocr(event):
             'MOTORCYCLE_LAYOUT_REQUIRED', 'VEHICLE_PLATE_FORMAT_MISMATCH', 'UNSUPPORTED_PLATE_FORMAT', 'UNKNOWN_VEHICLE',
         ):
             final_type = classifier
+    validation_type = final_type
+    type_source = 'YOLO' if final_type != 'Unknown' else None
+    if (final_type == 'Unknown' and validation['validation_reason'] in ('INCOMPLETE_PLATE', 'MISSING_PLATE')
+            and classifier != 'Unknown' and confidence is not None and confidence >= VEHICLE_CONFIDENCE_THRESHOLD):
+        final_type, type_source = classifier, 'YOLO'
+    if (final_type == 'Unknown' and not result.get('ocr_parse_failed') and not result.get('ocr_ambiguous')
+            and validation['validation_reason'] in ('UNKNOWN_VEHICLE', 'NO_CLASSIFICATION', 'AMBIGUOUS_CLASSIFICATION',
+                                                   'UNSUPPORTED_VEHICLE_CLASS', 'LOW_CLASSIFICATION_CONFIDENCE',
+                                                   'CLASSIFIER_CONFIDENCE_UNAVAILABLE')
+            and structure in ('Car', 'Motorcycle')):
+        pattern = CAR if structure == 'Car' else MOTORCYCLE
+        match = pattern.fullmatch(result['plate_number'])
+        if match and not match['serial'].startswith('0'):
+            final_type, type_source = structure, 'OCR_PATTERN'
     result.update(validation, raw_ocr=result.get('raw_text'),
                   plate_display='\n'.join(filter(None, (result['plate_number'], result['province_display']))),
                   ocr_structure_type=structure, classifier_vehicle_type=classifier, classifier_confidence=confidence,
                   classifier_vehicle_label=event.get('vehicle_type'), vehicle_type=final_type,
+                  ocr_validation_vehicle_type=validation_type, vehicle_type_source=type_source,
                   vehicle_type_display=VEHICLE_LABELS[final_type], registration_status='REVIEW')
     return result

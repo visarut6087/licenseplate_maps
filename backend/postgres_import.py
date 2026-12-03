@@ -45,6 +45,7 @@ OCR_METADATA = (
     'ocr_verification_reason', 'ocr_attempt_id', 'ocr_ambiguous', 'ocr_confidence_status', 'raw_plate_number',
     'raw_text', 'plate_display', 'province_display', 'province_match_method', 'validation_rule',
     'source_type', 'vehicle_type_display', 'vehicle_type_source', 'verified_vehicle_type',
+    'local_vehicle_type', 'local_vehicle_type_source', 'ocr_validation_vehicle_type',
 )
 
 

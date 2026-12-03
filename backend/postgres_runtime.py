@@ -24,7 +24,7 @@ from .storage import Storage
 
 log = logging.getLogger(__name__)
 EVIDENCE_RETENTION_DAYS = 15
-REGISTRY_METADATA_FIELDS = ('rg_owner', 'has_vehicle_image', 'has_license_file', 'has_tax_file')
+REGISTRY_METADATA_FIELDS = ('rg_owner', 'has_vehicle_image', 'has_license_file', 'has_tax_file', 'central_vehicle_type')
 WRITABLE = {'capture_sources', 'registered_plates', 'plate_events', 'vehicle_event_registry',
             'event_images', 'ocr_attempts'}
 EVENTS = """
@@ -105,10 +105,12 @@ def projection(row):
     if camera:
         record['camera_name'] = camera['camera_name']
     registry = registry or {}
+    rg_id = registry.get('rg_id')
     record['registration_status'] = registry.get('registry_status') or 'NOT_CHECKED'
     record['registry'] = {key: registry.get(key) for key in (
-        'rg_id', 'registered_plate', 'province_code', 'owner_name', 'unit_name', 'checked_at', 'match_status',
-    )} | dict(status=record['registration_status'], reason=registry.get('verification_reason'),
+        'registered_plate', 'province_code', 'owner_name', 'unit_name', 'checked_at', 'match_status',
+    )} | dict(rg_id=str(rg_id) if rg_id is not None else None,
+              status=record['registration_status'], reason=registry.get('verification_reason'),
               position=registry.get('owner_position'), brand=registry.get('vehicle_brand'),
               model=registry.get('vehicle_model'), color=registry.get('vehicle_color'))
     registry_metadata = record.pop('registry_metadata', None)

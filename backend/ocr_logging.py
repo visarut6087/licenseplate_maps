@@ -9,7 +9,6 @@ from .thai_plate import PROVINCES, outcome, validate_plate
 NORMALIZED_FIELDS = ('plate_number', 'characters', 'digits', 'province')
 CONSENSUS_FRAME_COUNT = 2
 lifecycle_log = logging.getLogger('uvicorn.error.detection')
-UNVERIFIED_OCR = ('OCR_CONSENSUS_PENDING', 'OCR_CONFIDENCE_UNAVAILABLE')
 
 
 def normalized_ocr(event):
@@ -31,11 +30,6 @@ def display_reason(event):
     return confirmation_reason(event)
 
 
-def registry_eligibility_reason(event):
-    reason = confirmation_reason(event)
-    return None if reason in UNVERIFIED_OCR else reason
-
-
 def confirmation_reason(event):
     """Verify the OCR evidence shared by display and automated registry lookup."""
     if event.get('validation_reason') == 'VEHICLE_TYPE_CONFLICT':
@@ -51,14 +45,15 @@ def confirmation_reason(event):
                                        or not isinstance(event.get('province'), str)
                                        or event['province'] not in PROVINCES):
         return 'PROVINCE_CONFIRMATION_REQUIRED'
+    vehicle_type = event.get('ocr_validation_vehicle_type', event.get('local_vehicle_type', event.get('vehicle_type')))
     if 'classifier_vehicle_type' in event:
         score = event.get('classifier_confidence')
         if type(score) not in (int, float) or not VEHICLE_CONFIDENCE_THRESHOLD <= score <= 1:
             return 'VEHICLE_CONFIRMATION_REQUIRED'
-        if event.get('vehicle_type') not in ('Car', 'Motorcycle') or event['classifier_vehicle_type'] != event['vehicle_type']:
+        if vehicle_type not in ('Car', 'Motorcycle') or event['classifier_vehicle_type'] != vehicle_type:
             return 'VEHICLE_CONFIRMATION_REQUIRED'
     if (any(not isinstance(event.get(key), (str, type(None))) for key in ('plate_number', 'province', 'digits'))
-            or validate_ocr(event)['validation_status'] != 'VALID'):
+            or validate_ocr(event | {'vehicle_type': vehicle_type})['validation_status'] != 'VALID'):
         return 'PLATE_VALIDATION_REQUIRED'
     confidence = ocr_confidence(event)
     if confidence is None and event.get('ocr_confirmation_confidence') is not None:

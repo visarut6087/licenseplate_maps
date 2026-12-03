@@ -44,7 +44,8 @@ test('a visible event updates in place after a targeted retry', async () => {
     registration_status_display: 'พบทะเบียน — รอยืนยัน OCR', ocr_consensus_status: 'PENDING' });
   assert.equal(owners.status(event), 'พบทะเบียน — รอยืนยัน OCR');
   assert.equal(owners.owner(event), null);
-  await poll(record('MATCHED', { biog_name: 'ชื่อทดสอบ', biog_unitname: 'หน่วยงานทดสอบ' }));
+  await poll({ ...record('MATCHED', { biog_name: 'ชื่อทดสอบ', biog_unitname: 'หน่วยงานทดสอบ' }),
+    ocr_consensus_status: 'UNCONFIRMED' });
   const cell = { replaceChildren(...children) { this.children = children; } };
   owners.renderRegistrant(cell, event);
   assert.equal(cell.children[0], 'ชื่อทดสอบ');
